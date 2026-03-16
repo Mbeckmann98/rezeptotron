@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rezeptotron</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="container">
+    <div class="hero">
+      <span class="hero-icon">🍳</span>
+      <h1>Rezeptotron</h1>
+      <p class="subtitle">Rezepte aus Videos, Websites &amp; Fotos direkt nach Notion</p>
+    </div>
+
+    {% if error %}
+    <div class="error-box">{{ error }}</div>
+    {% endif %}
+
+    <div class="mode-tabs">
+      <button class="mode-tab active" data-mode="url">🔗 URL</button>
+      <button class="mode-tab" data-mode="image">📷 Foto</button>
+    </div>
+
+    <!-- URL Mode -->
+    <div id="mode-url">
+      <form id="extract-form">
+        <div class="input-group">
+          <input
+            type="url"
+            name="url"
+            id="url-input"
+            placeholder="YouTube, TikTok, Instagram oder Website-URL einfügen…"
+            required
+            autofocus
+          >
+          <button type="submit" id="submit-btn">Extrahieren</button>
+        </div>
+        <p class="hint">Unterstützt: YouTube · TikTok · Instagram · Websites</p>
+        <div class="yolo-wrap">
+          <label class="yolo-label">
+            <input type="checkbox" id="yolo-checkbox">
+            <span class="yolo-text">⚡ YOLO-Modus</span>
+          </label>
+          <span class="yolo-tooltip">Überspringt die Vorschau und speichert das Rezept sofort direkt in Notion – ohne Kontrolle, ohne Netz. Auf eigene Gefahr.</span>
+        </div>
+      </form>
+    </div>
+
+    <!-- Image Mode -->
+    <div id="mode-image" class="hidden">
+      <div id="drop-zone" class="drop-zone">
+        <div class="drop-icon">📷</div>
+        <p>Foto hierher ziehen oder klicken zum Auswählen</p>
+        <p class="hint">JPG, PNG, WebP – Foto eines Rezepts oder Gerichts</p>
+        <input type="file" id="image-input" accept="image/*" class="hidden">
+      </div>
+      <div id="image-preview-wrap" class="hidden">
+        <img id="image-preview" src="" alt="Vorschau">
+        <button id="image-change-btn" class="btn-secondary">Anderes Bild</button>
+        <button id="image-submit-btn" class="btn-primary">Rezept extrahieren</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="loading-overlay" class="hidden">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <p id="loading-text">Wird gestartet…</p>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

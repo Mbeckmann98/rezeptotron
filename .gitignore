@@ -1,0 +1,28 @@
+# Secrets & Umgebungsvariablen
+notDB.env
+.env
+*.env
+
+# Cookies
+cookies.txt
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+venv/
+env/
+.venv/
+*.egg-info/
+dist/
+build/
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

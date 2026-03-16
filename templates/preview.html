@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vorschau – Rezeptotron</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>🍳 Rezeptotron</h1>
+      <a href="/" class="back-link">← Neue URL</a>
+    </header>
+
+    {% if thumbnail_url %}
+    <div class="thumbnail-preview">
+      <img src="{{ thumbnail_url }}" alt="Vorschaubild" onerror="this.parentElement.style.display='none'">
+    </div>
+    {% endif %}
+
+    <form method="POST" action="/save">
+      <input type="hidden" name="thumbnail_url" value="{{ thumbnail_url }}">
+      <input type="hidden" name="source_url" value="{{ source_url }}">
+
+      <section class="form-section">
+        <h2>Grunddaten</h2>
+
+        <div class="field">
+          <label for="titel">Rezeptname</label>
+          <input type="text" name="titel" id="titel" value="{{ recipe.titel }}" required>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="ernaehrung">Ernährung</label>
+            <select name="ernaehrung" id="ernaehrung">
+              {% for option in ["Fleisch", "vegetarisch", "Vegan"] %}
+              <option value="{{ option }}" {% if recipe.ernaehrung == option %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="schwierigkeit">Schwierigkeit</label>
+            <select name="schwierigkeit" id="schwierigkeit">
+              {% for option in ["Easy", "Mittel", "Fuck"] %}
+              <option value="{{ option }}" {% if recipe.schwierigkeit == option %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="dauer">Dauer (Minuten)</label>
+            <input type="number" name="dauer" id="dauer" value="{{ recipe.dauer }}" min="0">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Tags</label>
+          <div class="tags-grid">
+            {% for tag in valid_tags %}
+            <label class="tag-label">
+              <input type="checkbox" name="tags" value="{{ tag }}"
+                {% if tag in recipe.tags %}checked{% endif %}>
+              {{ tag }}
+            </label>
+            {% endfor %}
+          </div>
+          <div class="custom-tags-wrap">
+            <input
+              type="text"
+              name="custom_tags"
+              id="custom-tags"
+              placeholder="Eigene Tags, kommagetrennt: Pasta, Schnell, Party…"
+            >
+          </div>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <h2>Zutaten</h2>
+        <div class="field">
+          <label for="zutaten">Eine Zutat pro Zeile</label>
+          <textarea name="zutaten" id="zutaten" rows="12">{{ recipe.zutaten | join('\n') }}</textarea>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <h2>Zubereitung (kurz)</h2>
+        <div class="field">
+          <label for="zubereitung_kurz">Ein Schritt pro Zeile</label>
+          <textarea name="zubereitung_kurz" id="zubereitung_kurz" rows="6">{{ recipe.zubereitung_kurz | join('\n') }}</textarea>
+        </div>
+      </section>
+
+      <section class="form-section">
+        <h2>Zubereitung (ausführlich)</h2>
+        <div class="field">
+          <label for="zubereitung_ausfuehrlich">Absätze durch Leerzeile trennen</label>
+          <textarea name="zubereitung_ausfuehrlich" id="zubereitung_ausfuehrlich" rows="12">{{ recipe.zubereitung_ausfuehrlich | join('\n\n') }}</textarea>
+        </div>
+      </section>
+
+      <div class="actions">
+        <a href="/" class="btn-secondary">Abbrechen</a>
+        <button type="submit" class="btn-primary">In Notion speichern</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="loading-overlay" class="hidden">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <p>Wird in Notion gespeichert…</p>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
