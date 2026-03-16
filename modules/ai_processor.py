@@ -7,7 +7,7 @@ import requests
 OLLAMA_HOST_DEFAULT = "http://localhost:11434"
 OLLAMA_MODEL_DEFAULT = "llama3.2"
 
-MAX_INPUT_CHARS = 32_000
+MAX_INPUT_CHARS = 6_000
 
 VALID_TAGS = [
     "LowCarb", "Amerikanisch", "Chinesisch", "Italienisch", "Deutsch",
@@ -181,6 +181,16 @@ def _call_ollama(user_prompt: str) -> str:
         r.raise_for_status()
         data = r.json()
         return data.get("message", {}).get("content", "")
+    except requests.exceptions.ConnectionError:
+        raise RuntimeError(
+            f"Ollama ist nicht erreichbar ({ollama_host}). "
+            "Stelle sicher, dass Ollama läuft: ollama serve"
+        ) from None
+    except requests.exceptions.Timeout:
+        raise RuntimeError(
+            f"Ollama-Modell '{ollama_model}' hat nach 5 Minuten nicht geantwortet. "
+            "Das Modell läuft möglicherweise noch an – kurz warten und nochmal versuchen."
+        ) from None
     except Exception as e:
         raise RuntimeError(f"Ollama-Fehler: {e}") from e
 

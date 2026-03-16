@@ -172,9 +172,23 @@ Gleiche Ollama-Pipeline wie URL-Modus
 Vorschau → Speichern in Notion
 ```
 
+### Massenverarbeitungs-Modus
+
+```
+Mehrere URLs einfügen (eine pro Zeile)
+     ↓
+Rezepte werden sequenziell verarbeitet
+     ↓
+Normal:  Nach jeder Extraktion → Vorschau → Speichern & Weiter → nächstes Rezept
+YOLO:    Alle Rezepte werden ohne Vorschau direkt in Notion gespeichert
+     ↓
+Live-Fortschrittsanzeige: ⏸ Wartend → ⏳ Verarbeitung → ✅ Gespeichert / ❌ Fehler
+Fehlerhafte URLs werden übersprungen, die Queue läuft weiter
+```
+
 ### YOLO-Modus
 
-Im URL-Modus kann die Checkbox **„Direkt speichern (YOLO)"** aktiviert werden. Dann wird die Vorschau übersprungen und das Rezept nach der KI-Verarbeitung sofort in Notion gespeichert – ohne Bearbeitungsmöglichkeit.
+Die Checkbox **„⚡ YOLO-Modus"** ist in allen drei Modi verfügbar (URL, Foto, Massenverarbeitung). Wenn aktiv, wird die Vorschau übersprungen und das Rezept sofort in Notion gespeichert – ohne Bearbeitungsmöglichkeit.
 
 ---
 
@@ -184,6 +198,7 @@ Im URL-Modus kann die Checkbox **„Direkt speichern (YOLO)"** aktiviert werden.
 Rezeptotron/
 ├── app.py                  # Flask-App, Routen, Store-Management
 ├── notDB.env               # Konfiguration (nicht ins Git!)
+├── notDB.env.example       # Vorlage mit allen Variablen (ohne Werte)
 ├── requirements.txt        # Python-Abhängigkeiten
 ├── README.md               # Diese Datei
 ├── modules/
@@ -191,12 +206,12 @@ Rezeptotron/
 │   ├── ai_processor.py     # Ollama-Prompt, JSON-Parsing, Ernährungs-Verifikation
 │   └── notion_writer.py    # Notion API Integration (Properties + Toggle-Blocks)
 ├── templates/
-│   ├── index.html          # Startseite (URL-Modus + Foto-Upload)
+│   ├── index.html          # Startseite (URL / Foto / Massenverarbeitung)
 │   ├── preview.html        # Editierbare Vorschau mit Custom Tags
 │   └── success.html        # Erfolgsseite mit Notion-Link
 └── static/
     ├── style.css           # Warmes Dark-Theme
-    └── app.js              # SSE-Fortschritt, Foto-Upload, Formular-Handling
+    └── app.js              # SSE-Fortschritt, Bulk-Queue, Foto-Upload, Formular-Handling
 ```
 
 ---
@@ -222,3 +237,4 @@ Jede gespeicherte Seite enthält:
 - **Notion Cover-Bild** bei Foto-Uploads: da kein öffentlicher Bild-URL verfügbar ist, wird ein passendes Foto via DuckDuckGo gesucht
 - Die App ist für den **lokalen Einzelbetrieb** ausgelegt – kein Auth, kein Multi-User
 - Vorschau-Daten (zwischen Extraktion und Speichern) werden nach **30 Minuten** automatisch verworfen
+- **Massenverarbeitung** läuft sequenziell – parallele Verarbeitung ist nicht vorgesehen (Ollama läuft lokal)

@@ -228,8 +228,10 @@ def extract_website(url: str) -> dict:
     try:
         response = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
         html = response.text
-    except Exception:
-        return {"text": "", "thumbnail_url": "", "source_url": url}
+    except requests.exceptions.Timeout:
+        raise RuntimeError("Die Website hat nicht rechtzeitig geantwortet (Timeout nach 15 Sekunden).")
+    except Exception as e:
+        raise RuntimeError(f"Website konnte nicht geladen werden: {e}")
 
     text = trafilatura.extract(html) or ""
 

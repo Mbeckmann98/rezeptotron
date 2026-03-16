@@ -1,98 +1,116 @@
 document.addEventListener('DOMContentLoaded', function () {
-  const overlay = document.getElementById('loading-overlay');
-  const loadingText = document.getElementById('loading-text');
+  var overlay = document.getElementById('loading-overlay');
+  var loadingText = document.getElementById('loading-text');
 
-  // ── Mode tabs (URL / Image) ──────────────────────────────────────────────
-  const tabs = document.querySelectorAll('.mode-tab');
-  const modeUrl = document.getElementById('mode-url');
-  const modeImage = document.getElementById('mode-image');
+  // ── Mode tabs ──────────────────────────────────────────────────────────────
+  var tabs = document.querySelectorAll('.mode-tab');
+  var modeUrl = document.getElementById('mode-url');
+  var modeImage = document.getElementById('mode-image');
+  var modeBulk = document.getElementById('mode-bulk');
 
   if (tabs.length) {
     tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
-        tabs.forEach(t => t.classList.remove('active'));
+        tabs.forEach(function (t) { t.classList.remove('active'); });
         tab.classList.add('active');
-        const mode = tab.dataset.mode;
-        modeUrl.classList.toggle('hidden', mode !== 'url');
-        modeImage.classList.toggle('hidden', mode !== 'image');
+        var mode = tab.dataset.mode;
+        if (modeUrl) modeUrl.classList.toggle('hidden', mode !== 'url');
+        if (modeImage) modeImage.classList.toggle('hidden', mode !== 'image');
+        if (modeBulk) modeBulk.classList.toggle('hidden', mode !== 'bulk');
       });
     });
   }
 
-  // ── URL extraction via SSE ───────────────────────────────────────────────
-  const extractForm = document.getElementById('extract-form');
+  // ── Core SSE extraction (reusable) ────────────────────────────────────────
+  function runExtraction(url, yolo, callbacks) {
+    var qs = '/extract-stream?url=' + encodeURIComponent(url) + (yolo ? '&yolo=1' : '');
+    var evtSource = new EventSource(qs);
+    var finished = false;
+
+    evtSource.onmessage = function (event) {
+      var data = event.data;
+      if (data.startsWith('STATUS:')) {
+        if (callbacks.onStatus) callbacks.onStatus(data.slice(7));
+      } else if (data.startsWith('DONE:')) {
+        finished = true;
+        evtSource.close();
+        if (callbacks.onDone) callbacks.onDone(data.slice(5));
+      } else if (data.startsWith('YOLO:')) {
+        finished = true;
+        evtSource.close();
+        if (callbacks.onYolo) callbacks.onYolo(data.slice(5));
+      } else if (data.startsWith('ERROR:')) {
+        finished = true;
+        evtSource.close();
+        if (callbacks.onError) callbacks.onError(data.slice(6));
+      }
+    };
+
+    evtSource.onerror = function () {
+      if (finished) return;
+      evtSource.close();
+      if (callbacks.onError) callbacks.onError('Verbindungsfehler – bitte nochmal versuchen.');
+    };
+  }
+
+  // ── URL extraction (single mode) ──────────────────────────────────────────
+  var extractForm = document.getElementById('extract-form');
   if (extractForm) {
     extractForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      const url = document.getElementById('url-input').value.trim();
+      var url = document.getElementById('url-input').value.trim();
       if (!url) return;
 
       showOverlay('Verbindung wird aufgebaut…');
+      var yoloBox = document.getElementById('yolo-checkbox');
+      var yolo = yoloBox && yoloBox.checked;
 
-      const yolo = document.getElementById('yolo-checkbox')?.checked;
-      const qs = '/extract-stream?url=' + encodeURIComponent(url) + (yolo ? '&yolo=1' : '');
-      const evtSource = new EventSource(qs);
-      let finished = false;
-
-      evtSource.onmessage = function (event) {
-        const data = event.data;
-        if (data.startsWith('STATUS:')) {
-          setOverlayText(data.slice(7));
-        } else if (data.startsWith('DONE:')) {
-          finished = true;
-          evtSource.close();
-          window.location.href = '/preview?token=' + data.slice(5);
-        } else if (data.startsWith('YOLO:')) {
-          finished = true;
-          evtSource.close();
+      runExtraction(url, yolo, {
+        onStatus: setOverlayText,
+        onDone: function (token) {
+          window.location.href = '/preview?token=' + token;
+        },
+        onYolo: function (token) {
           setOverlayText('Wird direkt in Notion gespeichert…');
-          const form = document.createElement('form');
+          var form = document.createElement('form');
           form.method = 'POST';
           form.action = '/save-yolo';
-          const input = document.createElement('input');
+          var input = document.createElement('input');
           input.type = 'hidden';
           input.name = 'token';
-          input.value = data.slice(5);
+          input.value = token;
           form.appendChild(input);
           document.body.appendChild(form);
           form.submit();
-        } else if (data.startsWith('ERROR:')) {
-          finished = true;
-          evtSource.close();
+        },
+        onError: function (msg) {
           hideOverlay();
-          showError(data.slice(6));
+          showError(msg);
         }
-      };
-
-      evtSource.onerror = function () {
-        if (finished) return;
-        evtSource.close();
-        hideOverlay();
-        showError('Verbindungsfehler – bitte nochmal versuchen.');
-      };
+      });
     });
   }
 
-  // ── Image upload ─────────────────────────────────────────────────────────
-  const dropZone = document.getElementById('drop-zone');
-  const imageInput = document.getElementById('image-input');
-  const previewWrap = document.getElementById('image-preview-wrap');
-  const previewImg = document.getElementById('image-preview');
-  const changeBtn = document.getElementById('image-change-btn');
-  const submitBtn = document.getElementById('image-submit-btn');
+  // ── Image upload ──────────────────────────────────────────────────────────
+  var dropZone = document.getElementById('drop-zone');
+  var imageInput = document.getElementById('image-input');
+  var previewWrap = document.getElementById('image-preview-wrap');
+  var previewImg = document.getElementById('image-preview');
+  var changeBtn = document.getElementById('image-change-btn');
+  var submitBtn = document.getElementById('image-submit-btn');
 
   if (dropZone) {
-    dropZone.addEventListener('click', () => imageInput.click());
+    dropZone.addEventListener('click', function () { imageInput.click(); });
 
     dropZone.addEventListener('dragover', function (e) {
       e.preventDefault();
       dropZone.classList.add('drag-over');
     });
-    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('dragleave', function () { dropZone.classList.remove('drag-over'); });
     dropZone.addEventListener('drop', function (e) {
       e.preventDefault();
       dropZone.classList.remove('drag-over');
-      const file = e.dataTransfer.files[0];
+      var file = e.dataTransfer.files[0];
       if (file) loadImagePreview(file);
     });
 
@@ -107,12 +125,11 @@ document.addEventListener('DOMContentLoaded', function () {
     });
 
     submitBtn.addEventListener('click', function () {
-      const file = imageInput.files[0];
+      var file = imageInput.files[0];
       if (!file) return;
 
       showOverlay('Bild wird analysiert…');
-
-      const formData = new FormData();
+      var formData = new FormData();
       formData.append('image', file);
 
       fetch('/upload-image', { method: 'POST', body: formData })
@@ -121,6 +138,18 @@ document.addEventListener('DOMContentLoaded', function () {
           if (data.error) {
             hideOverlay();
             showError(data.error);
+          } else if (document.getElementById('yolo-checkbox').checked) {
+            setOverlayText('Wird direkt in Notion gespeichert…');
+            var form = document.createElement('form');
+            form.method = 'POST';
+            form.action = '/save-yolo';
+            var inp = document.createElement('input');
+            inp.type = 'hidden';
+            inp.name = 'token';
+            inp.value = data.token;
+            form.appendChild(inp);
+            document.body.appendChild(form);
+            form.submit();
           } else {
             window.location.href = '/preview?token=' + data.token;
           }
@@ -133,24 +162,246 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function loadImagePreview(file) {
-    const reader = new FileReader();
+    var reader = new FileReader();
     reader.onload = function (e) {
       previewImg.src = e.target.result;
       dropZone.classList.add('hidden');
       previewWrap.classList.remove('hidden');
-      // Transfer file to input for FormData
-      const dt = new DataTransfer();
+      var dt = new DataTransfer();
       dt.items.add(file);
       imageInput.files = dt.files;
     };
     reader.readAsDataURL(file);
   }
 
+  // ── Bulk mode ─────────────────────────────────────────────────────────────
+  var bulkStartBtn = document.getElementById('bulk-start-btn');
+  if (bulkStartBtn) {
+    bulkStartBtn.addEventListener('click', startBulk);
+  }
+
+  // Check if returning from preview in bulk mode
+  var pageParams = new URLSearchParams(window.location.search);
+  if (pageParams.get('bulk') === 'continue' && modeBulk) {
+    restoreBulkSession();
+  }
+
+  function startBulk() {
+    var textarea = document.getElementById('bulk-urls');
+    var urls = textarea.value.split('\n').map(function (u) { return u.trim(); }).filter(Boolean);
+    if (urls.length === 0) return;
+
+    var yolo = document.getElementById('yolo-checkbox').checked;
+    sessionStorage.setItem('bulkQueue', JSON.stringify(urls));
+    sessionStorage.setItem('bulkAllUrls', JSON.stringify(urls));
+    sessionStorage.setItem('bulkTotal', String(urls.length));
+    sessionStorage.setItem('bulkYolo', yolo ? '1' : '0');
+
+    renderBulkQueue(urls, 0);
+    processBulkNext();
+  }
+
+  function restoreBulkSession() {
+    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+    var allUrls = JSON.parse(sessionStorage.getItem('bulkAllUrls') || '[]');
+    var total = parseInt(sessionStorage.getItem('bulkTotal') || '0');
+    if (queue.length === 0 || total === 0) return;
+
+    // Switch to bulk tab
+    tabs.forEach(function (t) { t.classList.remove('active'); });
+    var bulkTab = document.querySelector('[data-mode="bulk"]');
+    if (bulkTab) bulkTab.classList.add('active');
+    if (modeUrl) modeUrl.classList.add('hidden');
+    if (modeImage) modeImage.classList.add('hidden');
+    modeBulk.classList.remove('hidden');
+
+    var doneCount = total - queue.length;
+    renderBulkQueue(allUrls, doneCount);
+    processBulkNext();
+  }
+
+  function renderBulkQueue(allUrls, doneCount) {
+    var container = document.getElementById('bulk-queue');
+    var list = document.getElementById('bulk-queue-list');
+    var progressText = document.getElementById('bulk-progress-text');
+    var total = allUrls.length;
+
+    container.classList.remove('hidden');
+    progressText.textContent = doneCount + ' / ' + total + ' verarbeitet';
+
+    list.innerHTML = '';
+    allUrls.forEach(function (url, i) {
+      var isDone = i < doneCount;
+      var li = document.createElement('li');
+      li.className = 'bulk-item ' + (isDone ? 'done' : 'pending');
+      li.dataset.bulkIndex = i;
+      var shortUrl = url.length > 65 ? url.slice(0, 62) + '…' : url;
+      li.innerHTML =
+        '<span class="bulk-item-icon">' + (isDone ? '✅' : '⏸') + '</span>' +
+        '<span class="bulk-item-url" title="' + url + '">' + shortUrl + '</span>' +
+        '<span class="bulk-item-status">' + (isDone ? 'Gespeichert' : 'Wartend') + '</span>';
+      list.appendChild(li);
+    });
+  }
+
+  function processBulkNext() {
+    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+    var total = parseInt(sessionStorage.getItem('bulkTotal') || '0');
+    var yolo = sessionStorage.getItem('bulkYolo') === '1';
+    var doneCount = total - queue.length;
+
+    if (queue.length === 0) {
+      hideOverlay();
+      showBulkComplete(total);
+      return;
+    }
+
+    var url = queue[0];
+    var num = doneCount + 1;
+
+    setBulkItemStatus(doneCount, 'processing', '⏳', 'Wird verarbeitet…');
+    showOverlay('Rezept ' + num + ' / ' + total + ': Verbindung wird aufgebaut…');
+
+    runExtraction(url, yolo, {
+      onStatus: function (msg) {
+        setOverlayText('Rezept ' + num + ' / ' + total + ': ' + msg);
+      },
+      onDone: function (token) {
+        hideOverlay();
+        // Navigate to preview; bulk session persists in sessionStorage
+        window.location.href = '/preview?token=' + token + '&bulk=1';
+      },
+      onYolo: function (token) {
+        setOverlayText('Rezept ' + num + ' / ' + total + ': wird in Notion gespeichert…');
+        fetch('/save-yolo', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'token=' + encodeURIComponent(token)
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) {
+              bulkItemError(doneCount, data.error, total);
+            } else {
+              bulkItemDone(doneCount, total);
+            }
+          })
+          .catch(function () {
+            bulkItemError(doneCount, 'Netzwerkfehler beim Speichern.', total);
+          });
+      },
+      onError: function (msg) {
+        bulkItemError(doneCount, msg, total);
+      }
+    });
+  }
+
+  function bulkItemDone(index, total) {
+    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+    queue.shift();
+    sessionStorage.setItem('bulkQueue', JSON.stringify(queue));
+    setBulkItemStatus(index, 'done', '✅', 'Gespeichert');
+    updateBulkProgress(total - queue.length, total);
+    processBulkNext();
+  }
+
+  function bulkItemError(index, msg, total) {
+    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+    queue.shift();
+    sessionStorage.setItem('bulkQueue', JSON.stringify(queue));
+    var shortMsg = msg.length > 55 ? msg.slice(0, 52) + '…' : msg;
+    setBulkItemStatus(index, 'error', '❌', shortMsg);
+    updateBulkProgress(total - queue.length, total);
+    hideOverlay();
+    setTimeout(processBulkNext, 1200);
+  }
+
+  function setBulkItemStatus(index, state, icon, statusText) {
+    var list = document.getElementById('bulk-queue-list');
+    if (!list) return;
+    var item = list.querySelector('[data-bulk-index="' + index + '"]');
+    if (!item) return;
+    item.className = 'bulk-item ' + state;
+    item.querySelector('.bulk-item-icon').textContent = icon;
+    item.querySelector('.bulk-item-status').textContent = statusText;
+  }
+
+  function updateBulkProgress(done, total) {
+    var el = document.getElementById('bulk-progress-text');
+    if (el) el.textContent = done + ' / ' + total + ' verarbeitet';
+  }
+
+  function showBulkComplete(total) {
+    var el = document.getElementById('bulk-progress-text');
+    if (el) el.textContent = '✅ Alle ' + total + ' Rezepte verarbeitet';
+    sessionStorage.removeItem('bulkQueue');
+    sessionStorage.removeItem('bulkAllUrls');
+    sessionStorage.removeItem('bulkTotal');
+    sessionStorage.removeItem('bulkYolo');
+  }
+
+  // ── Preview page: bulk mode handling ──────────────────────────────────────
+  var isBulkPreview = new URLSearchParams(window.location.search).get('bulk') === '1';
+
+  if (isBulkPreview) {
+    var bulkQueue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+    var bulkTotal = parseInt(sessionStorage.getItem('bulkTotal') || '0');
+    var bulkRemaining = bulkQueue.length;
+    var bulkCurrent = bulkTotal - bulkRemaining + 1;
+
+    // Add progress badge to header
+    var headerEl = document.querySelector('header');
+    if (headerEl) {
+      var badge = document.createElement('span');
+      badge.className = 'bulk-badge';
+      badge.textContent = 'Rezept ' + bulkCurrent + ' / ' + bulkTotal;
+      var backLink = headerEl.querySelector('.back-link');
+      if (backLink) {
+        headerEl.insertBefore(badge, backLink);
+      } else {
+        headerEl.appendChild(badge);
+      }
+    }
+
+    // Update save button label
+    var previewSubmitBtn = document.querySelector('button[type="submit"]');
+    if (previewSubmitBtn) {
+      previewSubmitBtn.textContent = bulkRemaining > 1 ? 'Speichern & Weiter →' : 'Speichern & Fertig ✓';
+    }
+  }
+
   // ── Preview page: save form ───────────────────────────────────────────────
-  const saveForm = document.querySelector('form[action="/save"]');
+  var saveForm = document.querySelector('form[action="/save"]');
   if (saveForm) {
-    saveForm.addEventListener('submit', function () {
-      showOverlay('Wird in Notion gespeichert…');
+    saveForm.addEventListener('submit', function (e) {
+      if (isBulkPreview) {
+        e.preventDefault();
+        showOverlay('Wird in Notion gespeichert…');
+        var formData = new FormData(saveForm);
+        fetch('/save', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' },
+          body: formData
+        })
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            if (data.error) {
+              hideOverlay();
+              showError(data.error);
+            } else {
+              var q = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
+              q.shift();
+              sessionStorage.setItem('bulkQueue', JSON.stringify(q));
+              window.location.href = '/?bulk=continue';
+            }
+          })
+          .catch(function () {
+            hideOverlay();
+            showError('Fehler beim Speichern – bitte nochmal versuchen.');
+          });
+      } else {
+        showOverlay('Wird in Notion gespeichert…');
+      }
     });
   }
 
@@ -169,13 +420,17 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   function showError(msg) {
-    let box = document.querySelector('.error-box');
+    var box = document.querySelector('.error-box');
     if (!box) {
       box = document.createElement('div');
       box.className = 'error-box';
-      const container = document.querySelector('.container');
-      const header = container.querySelector('header');
-      header.insertAdjacentElement('afterend', box);
+      var container = document.querySelector('.container');
+      var anchor = container.querySelector('.hero') || container.querySelector('header');
+      if (anchor) {
+        anchor.insertAdjacentElement('afterend', box);
+      } else {
+        container.prepend(box);
+      }
     }
     box.textContent = 'Fehler: ' + msg;
     box.scrollIntoView({ behavior: 'smooth' });

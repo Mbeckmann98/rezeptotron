@@ -21,31 +21,51 @@
     <div class="mode-tabs">
       <button class="mode-tab active" data-mode="url">🔗 URL</button>
       <button class="mode-tab" data-mode="image">📷 Foto</button>
+      <button class="mode-tab" data-mode="bulk">📋 Massenverarbeitung</button>
+    </div>
+
+    <div class="yolo-wrap">
+      <label class="yolo-label">
+        <input type="checkbox" id="yolo-checkbox">
+        <span class="yolo-text">⚡ YOLO-Modus</span>
+      </label>
+      <span class="yolo-tooltip">Überspringt die Vorschau und speichert Rezepte sofort direkt in Notion – ohne Kontrolle, ohne Netz. Auf eigene Gefahr.</span>
     </div>
 
     <!-- URL Mode -->
     <div id="mode-url">
       <form id="extract-form">
-        <div class="input-group">
-          <input
-            type="url"
-            name="url"
-            id="url-input"
-            placeholder="YouTube, TikTok, Instagram oder Website-URL einfügen…"
-            required
-            autofocus
-          >
+        <input
+          type="url"
+          name="url"
+          id="url-input"
+          class="url-input-full"
+          placeholder="YouTube, TikTok, Instagram oder Website-URL einfügen…"
+          required
+          autofocus
+        >
+        <p class="hint">Unterstützt: YouTube · TikTok · Instagram · Websites</p>
+        <div class="url-actions">
           <button type="submit" id="submit-btn">Extrahieren</button>
         </div>
-        <p class="hint">Unterstützt: YouTube · TikTok · Instagram · Websites</p>
-        <div class="yolo-wrap">
-          <label class="yolo-label">
-            <input type="checkbox" id="yolo-checkbox">
-            <span class="yolo-text">⚡ YOLO-Modus</span>
-          </label>
-          <span class="yolo-tooltip">Überspringt die Vorschau und speichert das Rezept sofort direkt in Notion – ohne Kontrolle, ohne Netz. Auf eigene Gefahr.</span>
-        </div>
       </form>
+    </div>
+
+    <!-- Bulk Mode -->
+    <div id="mode-bulk" class="hidden">
+      <div class="bulk-urls-field">
+        <label for="bulk-urls">URLs — eine pro Zeile</label>
+        <textarea id="bulk-urls" rows="8" placeholder="https://youtube.com/watch?v=...&#10;https://www.instagram.com/reel/...&#10;https://www.tiktok.com/@...&#10;https://www.chefkoch.de/..."></textarea>
+      </div>
+      <div class="bulk-actions">
+        <button type="button" id="bulk-start-btn" class="btn-primary">Alle verarbeiten</button>
+      </div>
+      <div id="bulk-queue" class="hidden">
+        <div class="bulk-progress-header">
+          <span id="bulk-progress-text">0 / 0 verarbeitet</span>
+        </div>
+        <ul id="bulk-queue-list"></ul>
+      </div>
     </div>
 
     <!-- Image Mode -->

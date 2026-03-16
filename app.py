@@ -92,7 +92,24 @@ def extract_stream():
             print(f"[DEBUG] Thumbnail: {content.get('thumbnail_url', '(keins)')}")
 
             if len(text_preview.strip()) < 150:
-                yield "data: ERROR:Aus dieser URL konnte kein Rezept-Text extrahiert werden. Bitte prüfe ob der Link ein Rezept enthält oder ob die Seite öffentlich zugänglich ist.\n\n"
+                if url_type in ("tiktok", "instagram"):
+                    msg = (
+                        "Kein verwertbarer Text gefunden. Mögliche Ursachen: "
+                        "Der Post ist privat oder auf deinen Account beschränkt, "
+                        "das Video hat keine Untertitel, oder die Transkription hat nichts erkannt."
+                    )
+                elif url_type == "youtube":
+                    msg = (
+                        "Kein verwertbarer Text gefunden. Das Video hat möglicherweise keine Untertitel – "
+                        "in dem Fall läuft Whisper-Transkription, die aber keinen Ton erkannt hat. "
+                        "Prüfe ob das Video Sprache enthält und nicht gesperrt ist."
+                    )
+                else:
+                    msg = (
+                        "Aus dieser URL konnte kein Rezept-Text extrahiert werden. "
+                        "Bitte prüfe ob der Link ein Rezept enthält oder ob die Seite öffentlich zugänglich ist."
+                    )
+                yield f"data: ERROR:{msg}\n\n"
                 return
 
             yield "data: STATUS:KI verarbeitet den Rezept-Text mit Ollama…\n\n"
@@ -184,7 +201,10 @@ def save_yolo():
     """YOLO-Modus: Rezept direkt aus dem Store speichern ohne Vorschau."""
     token = request.form.get("token", "")
     data = _store_pop(token)
+    is_json = request.headers.get("Accept") == "application/json"
     if not data:
+        if is_json:
+            return {"error": "Token abgelaufen oder ungültig."}, 400
         return render_template("index.html", error="YOLO-Token abgelaufen oder ungültig. Bitte nochmal extrahieren.")
 
     try:
@@ -195,13 +215,18 @@ def save_yolo():
             data["source_url"],
         )
     except Exception as e:
+        if is_json:
+            return {"error": f"Fehler beim Speichern in Notion: {e}"}, 500
         return render_template("index.html", error=f"Fehler beim Speichern in Notion: {e}")
 
+    if is_json:
+        return {"notion_url": notion_url, "titel": data["recipe"].get("titel", "Rezept")}
     return render_template("success.html", notion_url=notion_url, titel=data["recipe"].get("titel", "Rezept"))
 
 
 @app.route("/save", methods=["POST"])
 def save():
+    is_json = request.headers.get("Accept") == "application/json"
     try:
         selected_tags = request.form.getlist("tags")
         custom_tags = [t.strip() for t in request.form.get("custom_tags", "").split(",") if t.strip()]
@@ -226,8 +251,12 @@ def save():
         from modules.notion_writer import create_recipe_page
         notion_url = create_recipe_page(recipe, thumbnail_url, source_url)
     except Exception as e:
+        if is_json:
+            return {"error": f"Fehler beim Speichern in Notion: {e}"}, 500
         return render_template("index.html", error=f"Fehler beim Speichern in Notion: {e}")
 
+    if is_json:
+        return {"notion_url": notion_url, "titel": recipe["titel"]}
     return render_template("success.html", notion_url=notion_url, titel=recipe["titel"])
 
 
