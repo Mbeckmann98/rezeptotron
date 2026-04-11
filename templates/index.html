@@ -9,9 +9,14 @@
 <body>
   <div class="container">
     <div class="hero">
-      <span class="hero-icon">🍳</span>
-      <h1>Rezeptotron</h1>
-      <p class="subtitle">Rezepte aus Videos, Websites &amp; Fotos direkt nach Notion</p>
+      <div class="hero-title">
+        <span class="hero-icon">🍳</span>
+        <h1>Rezeptotron</h1>
+        <p class="subtitle">Rezepte aus Videos, Websites &amp; Fotos direkt nach Notion</p>
+      </div>
+      <form action="/shutdown" method="post" onsubmit="return confirm('Programm wirklich beenden?')">
+        <button type="submit" class="btn-shutdown" title="Programm beenden">⏻</button>
+      </form>
     </div>
 
     {% if error %}

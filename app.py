@@ -270,5 +270,10 @@ def _split_paragraphs(text: str) -> list[str]:
     return [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()]
 
 
+@app.route("/shutdown", methods=["POST"])
+def shutdown():
+    os._exit(0)
+
+
 if __name__ == "__main__":
     app.run(debug=True, port=5000)

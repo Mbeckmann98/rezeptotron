@@ -124,12 +124,26 @@ FLASK_SECRET_KEY=ein-zufaelliger-string
 
 ## Starten
 
+### Per Doppelklick (empfohlen)
+
+```
+start.bat  →  startet Flask + öffnet http://localhost:5000 automatisch im Browser
+```
+
+Die Batch-Datei aktiviert das virtuelle Environment (falls vorhanden), startet den Server im Hintergrund und öffnet den Browser nach 2 Sekunden.
+
+### Manuell
+
 ```bash
 python app.py
 # → http://localhost:5000
 ```
 
 Ollama muss laufen (startet nach Installation automatisch als Dienst).
+
+### Beenden
+
+In der Webapp oben rechts auf den **⏻ Power-Button** klicken → Bestätigen → Programm beendet sich.
 
 ---
 
@@ -197,6 +211,7 @@ Die Checkbox **„⚡ YOLO-Modus"** ist in allen drei Modi verfügbar (URL, Foto
 ```
 Rezeptotron/
 ├── app.py                  # Flask-App, Routen, Store-Management
+├── start.bat               # Startet App + öffnet Browser (Windows)
 ├── notDB.env               # Konfiguration (nicht ins Git!)
 ├── notDB.env.example       # Vorlage mit allen Variablen (ohne Werte)
 ├── requirements.txt        # Python-Abhängigkeiten
