@@ -63,12 +63,17 @@
         <label for="bulk-urls">URLs — eine pro Zeile</label>
         <textarea id="bulk-urls" rows="8" placeholder="https://youtube.com/watch?v=...&#10;https://www.instagram.com/reel/...&#10;https://www.tiktok.com/@...&#10;https://www.chefkoch.de/..."></textarea>
       </div>
+      <p class="hint">Erst wird alles am Stück verarbeitet, danach gibst du alle Rezepte frei.</p>
       <div class="bulk-actions">
         <button type="button" id="bulk-start-btn" class="btn-primary">Alle verarbeiten</button>
       </div>
-      <div id="bulk-queue" class="hidden">
+      <div id="bulk-queue" class="bulk-queue hidden">
         <div class="bulk-progress-header">
           <span id="bulk-progress-text">0 / 0 verarbeitet</span>
+          <div class="bulk-header-actions hidden" id="bulk-header-actions">
+            <button type="button" class="btn-mini" id="bulk-reset-btn">Neue Liste</button>
+            <button type="button" class="btn-mini btn-mini-primary" id="bulk-approve-all-btn">Alle freigeben</button>
+          </div>
         </div>
         <ul id="bulk-queue-list"></ul>
       </div>

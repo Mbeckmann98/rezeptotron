@@ -21,7 +21,9 @@ SHUTDOWN_TOKEN = secrets.token_urlsafe(16)
 
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
-STORE_TTL_SECONDS = 1800             # Einträge nach 30 Min. verwerfen
+# Bulk runs extract everything first and only then wait for approval, so a
+# long batch of videos must not expire before the user gets to review it.
+STORE_TTL_SECONDS = 4 * 3600         # Einträge nach 4 Std. verwerfen
 
 # {token: {"data": {...}, "ts": float}}
 _recipe_store: dict[str, dict] = {}
@@ -286,6 +288,19 @@ def cover_upload():
         "filename": os.path.basename(file.filename)[:60],
     })
     return {"ref": ref, "size_kb": len(data) // 1024}
+
+
+@app.route("/recipe-info")
+def recipe_info():
+    """Kurzinfo zu einem extrahierten Rezept – für die Freigabe-Liste."""
+    data = _store_get(request.args.get("token", ""))
+    if not data:
+        return {"error": "Token abgelaufen oder ungültig."}, 404
+    return {
+        "titel": data["recipe"].get("titel", ""),
+        "thumbnail_url": data.get("thumbnail_url", ""),
+        "source_url": data.get("source_url", ""),
+    }
 
 
 @app.route("/preview")

@@ -299,15 +299,68 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   // ── Bulk mode ─────────────────────────────────────────────────────────────
+  // Two strict phases: everything is extracted first, then everything waits
+  // together for approval. Never extract → approve → extract → approve.
+  //
+  // state = { yolo, phase: 'processing'|'review', items: [{
+  //   url, status: 'pending'|'processing'|'ready'|'saving'|'saved'|'error',
+  //   token, titel, note, notionUrl }] }
+  var BULK_KEY = 'bulkSession';
+
+  function bulkLoad() {
+    try { return JSON.parse(sessionStorage.getItem(BULK_KEY)) || null; }
+    catch (e) { return null; }
+  }
+
+  function bulkSave(state) {
+    sessionStorage.setItem(BULK_KEY, JSON.stringify(state));
+  }
+
   var bulkStartBtn = document.getElementById('bulk-start-btn');
   if (bulkStartBtn) {
     bulkStartBtn.addEventListener('click', startBulk);
+    document.getElementById('bulk-approve-all-btn').addEventListener('click', approveAllBulk);
+    document.getElementById('bulk-reset-btn').addEventListener('click', function () {
+      sessionStorage.removeItem(BULK_KEY);
+      document.getElementById('bulk-queue').classList.add('hidden');
+      document.getElementById('bulk-urls').value = '';
+      setBulkInputsDisabled(false);
+    });
+
+    // Returning from a preview, or reloading mid-batch
+    var restored = bulkLoad();
+    if (restored && restored.items && restored.items.length) {
+      var open = restored.items.some(function (item) {
+        return item.status !== 'saved' && item.status !== 'error';
+      });
+      if (!open && restored.seenComplete) {
+        // A finished batch is shown once, then stops hijacking the page.
+        sessionStorage.removeItem(BULK_KEY);
+      } else {
+        if (!open) { restored.seenComplete = true; bulkSave(restored); }
+        showBulkTab();
+        renderBulk(restored);
+        if (restored.phase === 'processing') processBulkNext();
+      }
+    }
   }
 
-  // Check if returning from preview in bulk mode
-  var pageParams = new URLSearchParams(window.location.search);
-  if (pageParams.get('bulk') === 'continue' && modeBulk) {
-    restoreBulkSession();
+  function showBulkTab() {
+    tabs.forEach(function (t) { t.classList.remove('active'); });
+    var bulkTab = document.querySelector('[data-mode="bulk"]');
+    if (bulkTab) bulkTab.classList.add('active');
+    if (modeUrl) modeUrl.classList.add('hidden');
+    if (modeImage) modeImage.classList.add('hidden');
+    if (modeBulk) modeBulk.classList.remove('hidden');
+  }
+
+  function setBulkInputsDisabled(disabled) {
+    var textarea = document.getElementById('bulk-urls');
+    if (textarea) textarea.disabled = disabled;
+    if (bulkStartBtn) {
+      bulkStartBtn.disabled = disabled;
+      bulkStartBtn.textContent = disabled ? 'Verarbeitung läuft…' : 'Alle verarbeiten';
+    }
   }
 
   function startBulk() {
@@ -315,88 +368,62 @@ document.addEventListener('DOMContentLoaded', function () {
     var urls = textarea.value.split('\n').map(function (u) { return u.trim(); }).filter(Boolean);
     if (urls.length === 0) return;
 
-    var yolo = document.getElementById('yolo-checkbox').checked;
-    sessionStorage.setItem('bulkQueue', JSON.stringify(urls));
-    sessionStorage.setItem('bulkAllUrls', JSON.stringify(urls));
-    sessionStorage.setItem('bulkTotal', String(urls.length));
-    sessionStorage.setItem('bulkYolo', yolo ? '1' : '0');
-
-    renderBulkQueue(urls, 0);
+    var state = {
+      yolo: document.getElementById('yolo-checkbox').checked,
+      phase: 'processing',
+      items: urls.map(function (url) { return { url: url, status: 'pending' }; })
+    };
+    bulkSave(state);
+    renderBulk(state);
     processBulkNext();
   }
 
-  function restoreBulkSession() {
-    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-    var allUrls = JSON.parse(sessionStorage.getItem('bulkAllUrls') || '[]');
-    var total = parseInt(sessionStorage.getItem('bulkTotal') || '0');
-    if (queue.length === 0 || total === 0) return;
-
-    // Switch to bulk tab
-    tabs.forEach(function (t) { t.classList.remove('active'); });
-    var bulkTab = document.querySelector('[data-mode="bulk"]');
-    if (bulkTab) bulkTab.classList.add('active');
-    if (modeUrl) modeUrl.classList.add('hidden');
-    if (modeImage) modeImage.classList.add('hidden');
-    modeBulk.classList.remove('hidden');
-
-    var doneCount = total - queue.length;
-    renderBulkQueue(allUrls, doneCount);
-    processBulkNext();
-  }
-
-  function renderBulkQueue(allUrls, doneCount) {
-    var container = document.getElementById('bulk-queue');
-    var list = document.getElementById('bulk-queue-list');
-    var progressText = document.getElementById('bulk-progress-text');
-    var total = allUrls.length;
-
-    container.classList.remove('hidden');
-    progressText.textContent = doneCount + ' / ' + total + ' verarbeitet';
-
-    list.innerHTML = '';
-    allUrls.forEach(function (url, i) {
-      var isDone = i < doneCount;
-      var li = document.createElement('li');
-      li.className = 'bulk-item ' + (isDone ? 'done' : 'pending');
-      li.dataset.bulkIndex = i;
-      var shortUrl = url.length > 65 ? url.slice(0, 62) + '…' : url;
-      li.innerHTML =
-        '<span class="bulk-item-icon">' + (isDone ? '✅' : '⏸') + '</span>' +
-        '<span class="bulk-item-url" title="' + url + '">' + shortUrl + '</span>' +
-        '<span class="bulk-item-status">' + (isDone ? 'Gespeichert' : 'Wartend') + '</span>';
-      list.appendChild(li);
-    });
-  }
-
+  // Phase 1 — extract every URL back to back, no navigation in between.
   function processBulkNext() {
-    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-    var total = parseInt(sessionStorage.getItem('bulkTotal') || '0');
-    var yolo = sessionStorage.getItem('bulkYolo') === '1';
-    var doneCount = total - queue.length;
+    var state = bulkLoad();
+    if (!state) return;
 
-    if (queue.length === 0) {
-      hideOverlay();
-      showBulkComplete(total);
+    var index = -1;
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].status === 'pending' || state.items[i].status === 'processing') { index = i; break; }
+    }
+
+    if (index === -1) {
+      state.phase = 'review';
+      bulkSave(state);
+      renderBulk(state);
       return;
     }
 
-    var url = queue[0];
-    var num = doneCount + 1;
+    var item = state.items[index];
+    item.status = 'processing';
+    item.note = 'Wird verarbeitet…';
+    bulkSave(state);
+    renderBulk(state);
 
-    setBulkItemStatus(doneCount, 'processing', '⏳', 'Wird verarbeitet…');
-    showOverlay('Rezept ' + num + ' / ' + total + ': Verbindung wird aufgebaut…');
-
-    runExtraction(url, yolo, {
+    runExtraction(item.url, state.yolo, {
       onStatus: function (msg) {
-        setOverlayText('Rezept ' + num + ' / ' + total + ': ' + msg);
+        var s = bulkLoad();
+        if (!s) return;
+        s.items[index].note = msg;
+        bulkSave(s);
+        setBulkItemNote(index, msg);
       },
       onDone: function (token) {
-        hideOverlay();
-        // Navigate to preview; bulk session persists in sessionStorage
-        window.location.href = '/preview?token=' + token + '&bulk=1';
+        // Park the recipe for approval instead of jumping to the preview.
+        fetch('/recipe-info?token=' + encodeURIComponent(token))
+          .then(function (r) { return r.ok ? r.json() : {}; })
+          .catch(function () { return {}; })
+          .then(function (info) {
+            finishBulkItem(index, {
+              status: 'ready',
+              token: token,
+              titel: info.titel || '',
+              note: 'Bereit zur Freigabe'
+            });
+          });
       },
       onYolo: function (token) {
-        setOverlayText('Rezept ' + num + ' / ' + total + ': wird in Notion gespeichert…');
         fetch('/save-yolo', {
           method: 'POST',
           headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -404,94 +431,218 @@ document.addEventListener('DOMContentLoaded', function () {
         })
           .then(function (r) { return r.json(); })
           .then(function (data) {
-            if (data.error) {
-              bulkItemError(doneCount, data.error, total);
-            } else {
-              bulkItemDone(doneCount, total);
-            }
+            finishBulkItem(index, data.error
+              ? { status: 'error', note: data.error }
+              : { status: 'saved', titel: data.titel || '', notionUrl: data.notion_url, note: 'Gespeichert' });
           })
           .catch(function () {
-            bulkItemError(doneCount, 'Netzwerkfehler beim Speichern.', total);
+            finishBulkItem(index, { status: 'error', note: 'Netzwerkfehler beim Speichern.' });
           });
       },
       onError: function (msg) {
-        bulkItemError(doneCount, msg, total);
+        finishBulkItem(index, { status: 'error', note: msg });
       }
     });
   }
 
-  function bulkItemDone(index, total) {
-    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-    queue.shift();
-    sessionStorage.setItem('bulkQueue', JSON.stringify(queue));
-    setBulkItemStatus(index, 'done', '✅', 'Gespeichert');
-    updateBulkProgress(total - queue.length, total);
+  function finishBulkItem(index, patch) {
+    var state = bulkLoad();
+    if (!state) return;
+    var item = state.items[index];
+    Object.keys(patch).forEach(function (k) { item[k] = patch[k]; });
+    bulkSave(state);
+    renderBulk(state);
     processBulkNext();
   }
 
-  function bulkItemError(index, msg, total) {
-    var queue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-    queue.shift();
-    sessionStorage.setItem('bulkQueue', JSON.stringify(queue));
-    var shortMsg = msg.length > 55 ? msg.slice(0, 52) + '…' : msg;
-    setBulkItemStatus(index, 'error', '❌', shortMsg);
-    updateBulkProgress(total - queue.length, total);
-    hideOverlay();
-    setTimeout(processBulkNext, 1200);
+  // Phase 2 — approvals, one item or all at once.
+  function approveBulkItem(index, then) {
+    var state = bulkLoad();
+    if (!state || !state.items[index] || state.items[index].status !== 'ready') {
+      if (then) then();
+      return;
+    }
+
+    var token = state.items[index].token;
+    state.items[index].status = 'saving';
+    state.items[index].note = 'Wird gespeichert…';
+    bulkSave(state);
+    renderBulk(state);
+
+    fetch('/save-yolo', {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'token=' + encodeURIComponent(token)
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        patchBulkItem(index, data.error
+          ? { status: 'error', note: data.error }
+          : { status: 'saved', titel: data.titel || '', notionUrl: data.notion_url, note: 'Gespeichert' });
+        if (then) then();
+      })
+      .catch(function () {
+        patchBulkItem(index, { status: 'error', note: 'Netzwerkfehler beim Speichern.' });
+        if (then) then();
+      });
   }
 
-  function setBulkItemStatus(index, state, icon, statusText) {
+  function patchBulkItem(index, patch) {
+    var state = bulkLoad();
+    if (!state) return;
+    Object.keys(patch).forEach(function (k) {
+      if (k === 'titel' && !patch[k]) return;
+      state.items[index][k] = patch[k];
+    });
+    bulkSave(state);
+    renderBulk(state);
+  }
+
+  function approveAllBulk() {
+    var state = bulkLoad();
+    if (!state) return;
+    var pending = [];
+    state.items.forEach(function (item, i) { if (item.status === 'ready') pending.push(i); });
+    if (!pending.length) return;
+
+    var pos = 0;
+    (function next() {
+      if (pos >= pending.length) return;
+      approveBulkItem(pending[pos++], next);
+    })();
+  }
+
+  function renderBulk(state) {
+    var container = document.getElementById('bulk-queue');
+    var list = document.getElementById('bulk-queue-list');
+    var progressText = document.getElementById('bulk-progress-text');
+    var headerActions = document.getElementById('bulk-header-actions');
+    if (!container || !list) return;
+
+    container.classList.remove('hidden');
+    setBulkInputsDisabled(state.phase === 'processing');
+
+    var counts = { ready: 0, saved: 0, error: 0, open: 0 };
+    state.items.forEach(function (item) {
+      if (item.status === 'ready') counts.ready++;
+      else if (item.status === 'saved') counts.saved++;
+      else if (item.status === 'error') counts.error++;
+      else counts.open++;
+    });
+
+    if (state.phase === 'processing') {
+      progressText.textContent = (state.items.length - counts.open) + ' / ' + state.items.length +
+        ' verarbeitet – Freigabe kommt am Ende';
+    } else if (counts.ready) {
+      progressText.textContent = counts.ready + ' von ' + state.items.length + ' Rezepten warten auf Freigabe';
+    } else {
+      progressText.textContent = '✅ ' + counts.saved + ' / ' + state.items.length + ' gespeichert' +
+        (counts.error ? ' · ' + counts.error + ' fehlgeschlagen' : '');
+    }
+
+    headerActions.classList.toggle('hidden', state.phase !== 'review');
+    document.getElementById('bulk-approve-all-btn').classList.toggle('hidden', counts.ready === 0);
+
+    var labels = {
+      pending: 'Wartend', processing: 'Wird verarbeitet…', ready: 'Bereit zur Freigabe',
+      saving: 'Wird gespeichert…', saved: 'Gespeichert', error: 'Fehler'
+    };
+    var icons = {
+      pending: '⏸', processing: '⏳', ready: '📝', saving: '⏳', saved: '✅', error: '❌'
+    };
+
+    list.innerHTML = '';
+    state.items.forEach(function (item, i) {
+      var li = document.createElement('li');
+      li.className = 'bulk-item ' + item.status;
+      li.dataset.bulkIndex = i;
+
+      var icon = document.createElement('span');
+      icon.className = 'bulk-item-icon';
+      icon.textContent = icons[item.status] || '⏸';
+      li.appendChild(icon);
+
+      var main = document.createElement('div');
+      main.className = 'bulk-item-main';
+      if (item.titel) {
+        var title = document.createElement('span');
+        title.className = 'bulk-item-title';
+        title.textContent = item.titel;
+        main.appendChild(title);
+      }
+      var urlEl = document.createElement('span');
+      urlEl.className = 'bulk-item-url';
+      urlEl.title = item.url;
+      urlEl.textContent = item.url;
+      main.appendChild(urlEl);
+      li.appendChild(main);
+
+      var status = document.createElement('span');
+      status.className = 'bulk-item-status';
+      status.textContent = item.note || labels[item.status] || '';
+      li.appendChild(status);
+
+      var actions = document.createElement('div');
+      actions.className = 'bulk-item-actions';
+      if (item.status === 'ready') {
+        var check = document.createElement('a');
+        check.className = 'btn-mini';
+        check.href = '/preview?token=' + encodeURIComponent(item.token) + '&bulk=' + i;
+        check.textContent = 'Prüfen';
+        actions.appendChild(check);
+
+        var approve = document.createElement('button');
+        approve.type = 'button';
+        approve.className = 'btn-mini btn-mini-primary';
+        approve.textContent = 'Freigeben';
+        approve.addEventListener('click', function () { approveBulkItem(i); });
+        actions.appendChild(approve);
+      } else if (item.status === 'saved' && item.notionUrl) {
+        var open = document.createElement('a');
+        open.className = 'btn-mini';
+        open.href = item.notionUrl;
+        open.target = '_blank';
+        open.rel = 'noopener';
+        open.textContent = 'In Notion';
+        actions.appendChild(open);
+      }
+      li.appendChild(actions);
+
+      list.appendChild(li);
+    });
+  }
+
+  function setBulkItemNote(index, text) {
     var list = document.getElementById('bulk-queue-list');
     if (!list) return;
     var item = list.querySelector('[data-bulk-index="' + index + '"]');
-    if (!item) return;
-    item.className = 'bulk-item ' + state;
-    item.querySelector('.bulk-item-icon').textContent = icon;
-    item.querySelector('.bulk-item-status').textContent = statusText;
+    if (item) item.querySelector('.bulk-item-status').textContent = text;
   }
 
-  function updateBulkProgress(done, total) {
-    var el = document.getElementById('bulk-progress-text');
-    if (el) el.textContent = done + ' / ' + total + ' verarbeitet';
-  }
-
-  function showBulkComplete(total) {
-    var el = document.getElementById('bulk-progress-text');
-    if (el) el.textContent = '✅ Alle ' + total + ' Rezepte verarbeitet';
-    sessionStorage.removeItem('bulkQueue');
-    sessionStorage.removeItem('bulkAllUrls');
-    sessionStorage.removeItem('bulkTotal');
-    sessionStorage.removeItem('bulkYolo');
-  }
-
-  // ── Preview page: bulk mode handling ──────────────────────────────────────
-  var isBulkPreview = new URLSearchParams(window.location.search).get('bulk') === '1';
+  // ── Preview page: opened from the bulk approval list ──────────────────────
+  var bulkParam = new URLSearchParams(window.location.search).get('bulk');
+  var bulkIndex = bulkParam !== null && /^\d+$/.test(bulkParam) ? parseInt(bulkParam, 10) : -1;
+  var isBulkPreview = bulkIndex >= 0 && document.querySelector('form[action="/save"]') !== null;
 
   if (isBulkPreview) {
-    var bulkQueue = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-    var bulkTotal = parseInt(sessionStorage.getItem('bulkTotal') || '0');
-    var bulkRemaining = bulkQueue.length;
-    var bulkCurrent = bulkTotal - bulkRemaining + 1;
+    var bulkState = bulkLoad();
+    var bulkTotal = bulkState && bulkState.items ? bulkState.items.length : 0;
 
-    // Add progress badge to header
     var headerEl = document.querySelector('header');
-    if (headerEl) {
+    if (headerEl && bulkTotal) {
       var badge = document.createElement('span');
       badge.className = 'bulk-badge';
-      badge.textContent = 'Rezept ' + bulkCurrent + ' / ' + bulkTotal;
+      badge.textContent = 'Rezept ' + (bulkIndex + 1) + ' / ' + bulkTotal;
       var backLink = headerEl.querySelector('.back-link');
-      if (backLink) {
-        headerEl.insertBefore(badge, backLink);
-      } else {
-        headerEl.appendChild(badge);
-      }
+      if (backLink) headerEl.insertBefore(badge, backLink);
+      else headerEl.appendChild(badge);
     }
 
-    // Update save button label
     var previewSubmitBtn = document.querySelector('button[type="submit"]');
-    if (previewSubmitBtn) {
-      previewSubmitBtn.textContent = bulkRemaining > 1 ? 'Speichern & Weiter →' : 'Speichern & Fertig ✓';
-    }
+    if (previewSubmitBtn) previewSubmitBtn.textContent = 'Speichern & zurück zur Übersicht';
+
+    var previewBackLink = document.querySelector('.back-link');
+    if (previewBackLink) previewBackLink.textContent = '← Zurück zur Freigabe';
   }
 
   // ── Preview page: save form ───────────────────────────────────────────────
@@ -501,23 +652,27 @@ document.addEventListener('DOMContentLoaded', function () {
       if (isBulkPreview) {
         e.preventDefault();
         showOverlay('Wird in Notion gespeichert…');
-        var formData = new FormData(saveForm);
         fetch('/save', {
           method: 'POST',
           headers: { 'Accept': 'application/json' },
-          body: formData
+          body: new FormData(saveForm)
         })
           .then(function (r) { return r.json(); })
           .then(function (data) {
             if (data.error) {
               hideOverlay();
               showError(data.error);
-            } else {
-              var q = JSON.parse(sessionStorage.getItem('bulkQueue') || '[]');
-              q.shift();
-              sessionStorage.setItem('bulkQueue', JSON.stringify(q));
-              window.location.href = '/?bulk=continue';
+              return;
             }
+            var state = bulkLoad();
+            if (state && state.items[bulkIndex]) {
+              state.items[bulkIndex].status = 'saved';
+              state.items[bulkIndex].titel = data.titel || state.items[bulkIndex].titel;
+              state.items[bulkIndex].notionUrl = data.notion_url;
+              state.items[bulkIndex].note = 'Gespeichert';
+              bulkSave(state);
+            }
+            window.location.href = '/';
           })
           .catch(function () {
             hideOverlay();

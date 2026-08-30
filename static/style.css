@@ -627,12 +627,22 @@ button[type="submit"]:active, .btn-primary:active {
 }
 
 .bulk-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
   padding: 0.65rem 1rem;
   background: var(--surface2);
   border-bottom: 1px solid var(--border);
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.bulk-header-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 #bulk-queue-list {
@@ -653,17 +663,34 @@ button[type="submit"]:active, .btn-primary:active {
 
 .bulk-item-icon { font-size: 1rem; width: 1.2rem; flex-shrink: 0; text-align: center; }
 
-.bulk-item-url {
+.bulk-item-main {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+}
+
+.bulk-item-title {
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bulk-item-url {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-dim);
+  font-size: 0.78rem;
 }
 
-.bulk-item.processing { background: var(--accent-subtle); }
-.bulk-item.processing .bulk-item-url { color: var(--text); }
-.bulk-item.done .bulk-item-url { color: var(--success-text); }
+.bulk-item.processing,
+.bulk-item.saving { background: var(--accent-subtle); }
+.bulk-item.ready { background: var(--surface2); }
+.bulk-item.saved .bulk-item-title { color: var(--success-text); }
 .bulk-item.error .bulk-item-url { color: var(--error-text); }
 
 .bulk-item-status {
@@ -671,11 +698,56 @@ button[type="submit"]:active, .btn-primary:active {
   color: var(--text-dim);
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.bulk-item.processing .bulk-item-status { color: var(--accent); }
-.bulk-item.done .bulk-item-status { color: var(--success-text); }
+.bulk-item.processing .bulk-item-status,
+.bulk-item.saving .bulk-item-status { color: var(--accent); }
+.bulk-item.ready .bulk-item-status { color: var(--text-muted); }
+.bulk-item.saved .bulk-item-status { color: var(--success-text); }
 .bulk-item.error .bulk-item-status { color: var(--error-text); }
+
+.bulk-item-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.btn-mini {
+  display: inline-block;
+  padding: 0.28rem 0.7rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+  background: var(--surface3);
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  font-family: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.btn-mini:hover {
+  background: var(--surface2);
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+.btn-mini-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.btn-mini-primary:hover {
+  background: var(--accent-dark);
+  border-color: var(--accent-dark);
+  color: #fff;
+}
 
 /* ── Bulk Badge (preview page) ───────────────────────────────────────────── */
 

@@ -578,3 +578,22 @@ def test_shutdown_requires_token():
     client = app.app.test_client()
     assert client.post("/shutdown", data={"token": "falsch"}).status_code == 403
     assert client.post("/shutdown").status_code == 403
+
+
+def test_recipe_info_returns_title_for_bulk_list():
+    import app
+
+    app._store_put("bulk-tok", {
+        "recipe": {"titel": "Ofengemüse"},
+        "thumbnail_url": "https://x.test/a.jpg",
+        "source_url": "https://x.test/rezept",
+    })
+    client = app.app.test_client()
+
+    res = client.get("/recipe-info?token=bulk-tok")
+    assert res.status_code == 200
+    assert res.get_json()["titel"] == "Ofengemüse"
+    # Reading the info must leave the recipe available for the later approval
+    assert app._store_get("bulk-tok") is not None
+
+    assert client.get("/recipe-info?token=gibtsnicht").status_code == 404
