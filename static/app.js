@@ -21,6 +21,130 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   }
 
+  // ── Cover picker (preview page) ───────────────────────────────────────────
+  var coverField = document.getElementById('thumbnail-url');
+  if (coverField) {
+    var coverImg = document.getElementById('cover-img');
+    var coverPreview = document.getElementById('cover-preview');
+    var coverEmpty = document.getElementById('cover-empty');
+    var coverThumbs = document.getElementById('cover-thumbs');
+    var coverMsg = document.getElementById('cover-msg');
+    var coverUrlInput = document.getElementById('cover-url-input');
+    var coverFile = document.getElementById('cover-file');
+
+    function coverNote(text, isError) {
+      coverMsg.textContent = text || '';
+      coverMsg.classList.toggle('hidden', !text);
+      coverMsg.classList.toggle('is-error', !!isError);
+    }
+
+    // `src` is what the browser shows; `value` is what the form submits. They
+    // differ for uploads, where the value is a server-side ref.
+    function setCover(value, src) {
+      coverField.value = value || '';
+      var hasCover = !!value;
+      coverPreview.classList.toggle('hidden', !hasCover);
+      coverEmpty.classList.toggle('hidden', hasCover);
+      if (hasCover && src) coverImg.src = src;
+
+      coverThumbs.querySelectorAll('.cover-thumb').forEach(function (btn) {
+        btn.classList.toggle('active', btn.dataset.url === value);
+      });
+    }
+
+    function addThumb(url) {
+      if (coverThumbs.querySelector('[data-url="' + CSS.escape(url) + '"]')) return;
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cover-thumb';
+      btn.dataset.url = url;
+      btn.title = 'Als Titelbild verwenden';
+      var img = document.createElement('img');
+      img.src = url;
+      img.loading = 'lazy';
+      img.alt = '';
+      btn.appendChild(img);
+      coverThumbs.appendChild(btn);
+      coverThumbs.classList.remove('hidden');
+    }
+
+    coverThumbs.addEventListener('click', function (e) {
+      var btn = e.target.closest('.cover-thumb');
+      if (!btn) return;
+      setCover(btn.dataset.url, btn.dataset.url);
+      coverNote('');
+    });
+
+    document.getElementById('cover-url-btn').addEventListener('click', function () {
+      var url = coverUrlInput.value.trim();
+      if (!url) return;
+      coverNote('Bild wird geprüft…');
+      fetch('/check-image?url=' + encodeURIComponent(url))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d.ok) { coverNote(d.error || 'Bild konnte nicht geladen werden.', true); return; }
+          addThumb(d.url);
+          setCover(d.url, d.url);
+          coverUrlInput.value = '';
+          coverNote('Bild übernommen (' + d.size_kb + ' KB).');
+        })
+        .catch(function () { coverNote('Bild konnte nicht geprüft werden.', true); });
+    });
+
+    var searchBtn = document.getElementById('cover-search-btn');
+    searchBtn.addEventListener('click', function () {
+      var title = searchBtn.dataset.title || '';
+      searchBtn.disabled = true;
+      coverNote('Suche läuft…');
+      fetch('/search-images?q=' + encodeURIComponent(title))
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          var found = d.images || [];
+          found.forEach(addThumb);
+          coverNote(found.length
+            ? found.length + ' Vorschläge gefunden – zum Auswählen anklicken.'
+            : 'Die Bildersuche hat nichts geliefert.', found.length === 0);
+        })
+        .catch(function () { coverNote('Bildersuche fehlgeschlagen.', true); })
+        .finally(function () { searchBtn.disabled = false; });
+    });
+
+    document.getElementById('cover-upload-btn').addEventListener('click', function () {
+      coverFile.click();
+    });
+
+    coverFile.addEventListener('change', function () {
+      var file = coverFile.files[0];
+      if (!file) return;
+      var formData = new FormData();
+      formData.append('cover', file);
+      coverNote('Foto wird hochgeladen…');
+      fetch('/cover-upload', { method: 'POST', body: formData })
+        .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (!res.ok) { coverNote(res.d.error || 'Upload fehlgeschlagen.', true); return; }
+          var reader = new FileReader();
+          reader.onload = function (e) { setCover(res.d.ref, e.target.result); };
+          reader.readAsDataURL(file);
+          coverNote('Eigenes Foto übernommen (' + res.d.size_kb + ' KB).');
+        })
+        .catch(function () { coverNote('Upload fehlgeschlagen.', true); })
+        .finally(function () { coverFile.value = ''; });
+    });
+
+    document.getElementById('cover-clear-btn').addEventListener('click', function () {
+      setCover('', '');
+      coverNote('Rezept wird ohne Titelbild gespeichert.');
+    });
+
+    // A candidate that 404s between extraction and now should not sit there broken
+    coverImg.addEventListener('error', function () {
+      if (!coverField.value) return;
+      coverNote('Das gewählte Bild lädt nicht mehr – bitte ein anderes wählen.', true);
+      setCover('', '');
+    });
+  }
+
   // ── Core SSE extraction (reusable) ────────────────────────────────────────
   function runExtraction(url, yolo, callbacks) {
     var qs = '/extract-stream?url=' + encodeURIComponent(url) + (yolo ? '&yolo=1' : '');

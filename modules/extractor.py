@@ -7,8 +7,8 @@ import requests
 import trafilatura
 from bs4 import BeautifulSoup
 
-WHISPER_MODEL_SIZE_DEFAULT = "base"
-WHISPER_LANGUAGE_DEFAULT = "de"
+WHISPER_MODEL_SIZE_DEFAULT = "small"
+WHISPER_LANGUAGE_DEFAULT = ""  # leer = Sprache automatisch erkennen
 
 _whisper_model = None
 
@@ -43,39 +43,6 @@ def extract_content(url: str) -> dict:
     return extract_website(url)
 
 
-def search_fallback_image(query: str) -> str:
-    """Search DuckDuckGo Images for a food photo based on recipe title."""
-    try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        r = requests.get(
-            "https://duckduckgo.com/",
-            params={"q": f"{query} Rezept Gericht"},
-            headers=headers,
-            timeout=10,
-        )
-        vqd_match = (
-            re.search(r'vqd="([^"]+)"', r.text)
-            or re.search(r"vqd='([^']+)'", r.text)
-            or re.search(r"vqd=([\d-]+)", r.text)
-        )
-        if not vqd_match:
-            return ""
-        vqd = vqd_match.group(1)
-
-        r2 = requests.get(
-            "https://duckduckgo.com/i.js",
-            params={"l": "de-de", "o": "json", "q": f"{query} Rezept", "vqd": vqd, "f": ",,,,,", "p": "1"},
-            headers={**headers, "Referer": "https://duckduckgo.com/"},
-            timeout=10,
-        )
-        results = r2.json().get("results", [])
-        if results:
-            return results[0].get("image", "")
-    except Exception:
-        pass
-    return ""
-
-
 def _youtube_video_id(url: str) -> str | None:
     parsed = urllib.parse.urlparse(url)
     if "youtu.be" in parsed.netloc:
@@ -84,22 +51,42 @@ def _youtube_video_id(url: str) -> str | None:
     return qs.get("v", [None])[0]
 
 
+def _youtube_transcript(video_id: str) -> str:
+    """Fetch YouTube captions.
+
+    youtube-transcript-api 1.x replaced the old static `get_transcript` with an
+    instance-based `fetch`. Both are supported here so the caption path keeps
+    working across versions instead of silently falling through to Whisper.
+    """
+    if not video_id:
+        return ""
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+    except ImportError as e:
+        print(f"[WARN] youtube-transcript-api nicht verfuegbar: {e}")
+        return ""
+
+    languages = ["de", "en"]
+    try:
+        if hasattr(YouTubeTranscriptApi, "fetch"):
+            fetched = YouTubeTranscriptApi().fetch(video_id, languages=languages)
+            return " ".join(snippet.text for snippet in fetched)
+        entries = YouTubeTranscriptApi.get_transcript(video_id, languages=languages)
+        return " ".join(entry["text"] for entry in entries)
+    except Exception as e:
+        print(f"[INFO] Keine YouTube-Untertitel ({type(e).__name__}) - Whisper uebernimmt.")
+        return ""
+
+
 def extract_youtube(url: str) -> dict:
     import yt_dlp
-    from youtube_transcript_api import YouTubeTranscriptApi, NoTranscriptFound, TranscriptsDisabled
+
+    from modules.images import youtube_thumbnail_candidates
 
     video_id = _youtube_video_id(url)
-    thumbnail_url = f"https://img.youtube.com/vi/{video_id}/maxresdefault.jpg" if video_id else ""
+    candidates = youtube_thumbnail_candidates(video_id)
 
-    transcript_text = ""
-    if video_id:
-        try:
-            transcript = YouTubeTranscriptApi.get_transcript(video_id, languages=["de", "en"])
-            transcript_text = " ".join(entry["text"] for entry in transcript)
-        except (NoTranscriptFound, TranscriptsDisabled):
-            pass
-        except Exception:
-            pass
+    transcript_text = _youtube_transcript(video_id)
 
     ydl_opts = {"quiet": True, "skip_download": True, "no_warnings": True}
     meta_text = ""
@@ -109,16 +96,22 @@ def extract_youtube(url: str) -> dict:
             title = info.get("title", "")
             description = info.get("description", "")
             meta_text = f"{title}\n\n{description}"
-            if not thumbnail_url and info.get("thumbnail"):
-                thumbnail_url = info["thumbnail"]
-        except Exception:
-            pass
+            if info.get("thumbnail"):
+                candidates.append(info["thumbnail"])
+        except Exception as e:
+            print(f"[WARN] yt-dlp Metadaten fehlgeschlagen: {e}")
 
     if not transcript_text:
         transcript_text = _download_and_transcribe(url)
 
     combined = f"{meta_text}\n\n{transcript_text}".strip()
-    return {"text": combined, "thumbnail_url": thumbnail_url, "source_url": url}
+    return {
+        "text": combined,
+        "structured": None,
+        "thumbnail_url": candidates[0] if candidates else "",
+        "image_candidates": candidates,
+        "source_url": url,
+    }
 
 
 class _YdlLogger:
@@ -138,9 +131,20 @@ class _YdlLogger:
 
 
 def _ydl_cookie_opts() -> dict:
-    """Return yt-dlp cookie options based on env config."""
+    """Return yt-dlp cookie options based on env config.
+
+    A configured but broken cookie file used to fail silently, which showed up
+    much later as "kein verwertbarer Text".
+    """
+    from modules.cookies import cookie_status
+
     browser = os.getenv("YTDLP_COOKIES_BROWSER", "").strip().lower()
     cookiefile = os.getenv("YTDLP_COOKIES_FILE", "").strip()
+
+    status = cookie_status()
+    if not status["ok"] and status["state"] != "disabled":
+        print(f"[WARN] {status['message']}")
+
     if cookiefile and os.path.exists(cookiefile):
         return {"cookiefile": cookiefile}
     if browser:
@@ -221,27 +225,74 @@ def extract_tiktok_instagram(url: str) -> dict:
         transcript_text = _download_and_transcribe(url)
 
     combined = f"{meta_text}\n\n{transcript_text}".strip()
-    return {"text": combined, "thumbnail_url": thumbnail_url, "source_url": url}
+    return {
+        "text": combined,
+        "structured": None,
+        "thumbnail_url": thumbnail_url,
+        "image_candidates": [thumbnail_url] if thumbnail_url else [],
+        "source_url": url,
+    }
 
 
 def extract_website(url: str) -> dict:
+    from modules.images import USER_AGENT
+    from modules.recipe_schema import extract_schema_recipe
+
     try:
-        response = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
+        response = requests.get(url, timeout=20, headers={"User-Agent": USER_AGENT})
         html = response.text
     except requests.exceptions.Timeout:
-        raise RuntimeError("Die Website hat nicht rechtzeitig geantwortet (Timeout nach 15 Sekunden).")
+        raise RuntimeError("Die Website hat nicht rechtzeitig geantwortet (Timeout nach 20 Sekunden).")
     except Exception as e:
         raise RuntimeError(f"Website konnte nicht geladen werden: {e}")
 
+    # Most recipe sites ship the recipe as schema.org JSON-LD. Reading it beats
+    # asking a model to reconstruct amounts and steps from scraped prose.
+    structured = extract_schema_recipe(html)
+
     text = trafilatura.extract(html) or ""
+    if structured:
+        # Keep a text rendering too, as a fallback for the classification prompt
+        text = _structured_as_text(structured) or text
 
-    thumbnail_url = ""
     soup = BeautifulSoup(html, "lxml")
-    og_image = soup.find("meta", property="og:image") or soup.find("meta", attrs={"name": "og:image"})
-    if og_image and og_image.get("content"):
-        thumbnail_url = og_image["content"]
+    candidates = []
+    if structured and structured.get("bild"):
+        candidates.append(structured["bild"])
+    candidates.extend(_meta_images(soup))
+    candidates = list(dict.fromkeys(candidates))  # the JSON-LD and og:image often match
 
-    return {"text": text, "thumbnail_url": thumbnail_url, "source_url": url}
+    return {
+        "text": text,
+        "structured": structured,
+        "thumbnail_url": candidates[0] if candidates else "",
+        "image_candidates": candidates,
+        "source_url": url,
+    }
+
+
+def _meta_images(soup) -> list[str]:
+    """og:image / twitter:image URLs in document order."""
+    found = []
+    for attrs in (
+        {"property": "og:image"},
+        {"property": "og:image:secure_url"},
+        {"name": "og:image"},
+        {"name": "twitter:image"},
+        {"property": "twitter:image"},
+    ):
+        for tag in soup.find_all("meta", attrs=attrs):
+            content = (tag.get("content") or "").strip()
+            if content.startswith("http") and content not in found:
+                found.append(content)
+    return found
+
+
+def _structured_as_text(structured: dict) -> str:
+    parts = [structured.get("titel", ""), structured.get("beschreibung", "")]
+    parts.append("Zutaten:\n" + "\n".join(structured.get("zutaten", [])))
+    parts.append("Zubereitung:\n" + "\n".join(structured.get("schritte", [])))
+    return "\n\n".join(p for p in parts if p.strip())
 
 
 def extract_from_image(image_path: str) -> dict:
@@ -252,7 +303,7 @@ def extract_from_image(image_path: str) -> dict:
         image_b64 = base64.b64encode(f.read()).decode()
 
     ollama_host = os.getenv("OLLAMA_HOST", "http://localhost:11434")
-    vision_model = os.getenv("OLLAMA_VISION_MODEL", "llava")
+    vision_model = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
 
     payload = {
         "model": vision_model,
@@ -270,19 +321,38 @@ def extract_from_image(image_path: str) -> dict:
     }
 
     try:
-        r = requests.post(f"{ollama_host}/api/chat", json=payload, timeout=300)
-        r.raise_for_status()
+        r = requests.post(f"{ollama_host}/api/chat", json=payload, timeout=600)
     except requests.exceptions.Timeout:
         raise RuntimeError(
-            f"Vision-Modell '{vision_model}' hat nicht rechtzeitig geantwortet. "
-            "Stelle sicher dass das Modell lokal verfügbar ist: "
-            f"ollama pull {vision_model}"
-        )
+            f"Vision-Modell '{vision_model}' hat nicht rechtzeitig geantwortet."
+        ) from None
     except requests.exceptions.ConnectionError:
-        raise RuntimeError("Ollama läuft nicht. Starte Ollama mit: ollama serve")
-    description = r.json().get("message", {}).get("content", "")
+        raise RuntimeError("Ollama läuft nicht. Starte Ollama mit: ollama serve") from None
 
-    return {"text": description, "thumbnail_url": "", "source_url": ""}
+    # A missing model returns 404 - say so instead of a bare HTTPError
+    if r.status_code == 404:
+        raise RuntimeError(
+            f"Ollama kennt das Vision-Modell '{vision_model}' nicht. "
+            f"Hole es mit: ollama pull {vision_model}"
+        )
+    if r.status_code >= 400:
+        raise RuntimeError(f"Ollama-Fehler {r.status_code}: {r.text[:300]}")
+
+    description = r.json().get("message", {}).get("content", "")
+    if len(description.strip()) < 40:
+        raise RuntimeError(
+            f"Das Vision-Modell '{vision_model}' konnte auf dem Foto keinen Text lesen. "
+            "Probiere ein schärferes Foto oder ein stärkeres Modell "
+            "(OLLAMA_VISION_MODEL=qwen2.5vl:7b)."
+        )
+
+    return {
+        "text": description,
+        "structured": None,
+        "thumbnail_url": "",
+        "image_candidates": [],
+        "source_url": "",
+    }
 
 
 def _clean_subtitle_text(raw: str) -> str:
@@ -354,8 +424,14 @@ def _download_and_transcribe(url: str) -> str:
 def _transcribe_audio(path: str) -> str:
     try:
         model = _get_whisper_model()
-        language = os.getenv("WHISPER_LANGUAGE", WHISPER_LANGUAGE_DEFAULT)
-        segments, _ = model.transcribe(path, language=language, beam_size=5)
-        return " ".join(seg.text.strip() for seg in segments)
+        language = os.getenv("WHISPER_LANGUAGE", WHISPER_LANGUAGE_DEFAULT).strip().lower()
+        # An empty setting lets Whisper detect the language. Forcing "de" on an
+        # English clip produces confident nonsense.
+        if language in ("", "auto"):
+            language = None
+        segments, info = model.transcribe(path, language=language, beam_size=5)
+        text = " ".join(seg.text.strip() for seg in segments)
+        print(f"[INFO] Whisper: Sprache={getattr(info, 'language', '?')}, {len(text)} Zeichen")
+        return text
     except Exception:
         return ""

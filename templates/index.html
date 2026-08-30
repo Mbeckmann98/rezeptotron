@@ -15,6 +15,7 @@
         <p class="subtitle">Rezepte aus Videos, Websites &amp; Fotos direkt nach Notion</p>
       </div>
       <form action="/shutdown" method="post" onsubmit="return confirm('Programm wirklich beenden?')">
+        <input type="hidden" name="token" value="{{ shutdown_token }}">
         <button type="submit" class="btn-shutdown" title="Programm beenden">⏻</button>
       </form>
     </div>

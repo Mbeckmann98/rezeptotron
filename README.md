@@ -14,10 +14,12 @@ Lokale Flask-Webapp die Rezepte aus YouTube-Videos, TikTok, Instagram, Websites 
 | Video-Transkription | faster-whisper (lokal) | Audio → Text wenn keine Untertitel vorhanden |
 | Video-Metadaten | yt-dlp | Titel, Beschreibung, Thumbnail, Untertitel |
 | YouTube-Untertitel | youtube-transcript-api | Direkte Transkript-Abfrage via YouTube API |
-| Web-Scraping | trafilatura + BeautifulSoup4 | Text- und Bild-Extraktion von Websites |
+| Rezeptdaten (Web) | schema.org/Recipe JSON-LD | Exakte Zutaten, Schritte, Dauer, Titel, Bild direkt aus der Seite |
+| Web-Scraping | trafilatura + BeautifulSoup4 | Text-Fallback wenn keine strukturierten Daten vorhanden |
 | Notion-Integration | notion-client (Python SDK) | Einträge in Notion-Datenbank erstellen |
 | Konfiguration | python-dotenv | Umgebungsvariablen aus `.env`-Datei |
-| Bildersuche Fallback | DuckDuckGo Images (kein API-Key) | Cover-Foto wenn kein Thumbnail verfügbar |
+| Bildersuche Fallback | Openverse → Wikimedia Commons → DuckDuckGo | Cover-Foto wenn die Seite keins liefert (keine API-Keys nötig) |
+| Cover-Hosting | Notion File Upload API | Bild wird in Notion hochgeladen statt verlinkt |
 
 ---
 
@@ -37,10 +39,11 @@ Lokale Flask-Webapp die Rezepte aus YouTube-Videos, TikTok, Instagram, Websites 
 
 ```bash
 # Text-Modell für Rezept-Extraktion (erforderlich)
-ollama pull llama3.2
+ollama pull qwen2.5:7b      # ~4,7 GB, stabiles JSON
+# Alternativ bei viel RAM: ollama pull qwen2.5:14b
 
 # Vision-Modell für Foto-Upload (nur bei Bedarf)
-ollama pull llava          # ~4 GB, gute Qualität
+ollama pull qwen2.5vl:7b   # ~6 GB, liest Text auf Fotos deutlich besser als llava
 # Alternativ kleiner/schneller:
 ollama pull moondream      # ~1.7 GB
 ```
@@ -57,7 +60,7 @@ ollama pull moondream      # ~1.7 GB
 | Spaltenname | Typ | Erlaubte Werte |
 |---|---|---|
 | Rezept | Titel | – |
-| Ernährung | Select | `Fleisch`, `vegetarisch`, `Vegan` |
+| Ernährung | Select | `Fleisch`, `Vegetarisch`, `Vegan` |
 | Quellen | URL | – |
 | Tags | Multi-Select | beliebig (vordefinierte Liste + Custom Tags möglich) |
 | Dauer in min. | Zahl | – |
@@ -97,12 +100,14 @@ pip install -r requirements.txt
 NOTION_API_KEY=ntn_xxxxxxxxxxxxxxxxxxxx
 NOTION_DATABASE_ID=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 
-OLLAMA_MODEL=llama3.2
-OLLAMA_VISION_MODEL=llava
+OLLAMA_MODEL=qwen2.5:7b
+OLLAMA_NUM_CTX=8192
+MAX_INPUT_CHARS=12000
+OLLAMA_VISION_MODEL=qwen2.5vl:7b
 OLLAMA_HOST=http://localhost:11434
 
-WHISPER_MODEL_SIZE=base
-WHISPER_LANGUAGE=de
+WHISPER_MODEL_SIZE=small
+WHISPER_LANGUAGE=
 
 FLASK_SECRET_KEY=ein-zufaelliger-string
 ```
@@ -111,11 +116,13 @@ FLASK_SECRET_KEY=ein-zufaelliger-string
 |---|---|---|
 | `NOTION_API_KEY` | Notion Integration Token (`ntn_...`) | – |
 | `NOTION_DATABASE_ID` | ID der Ziel-Datenbank | – |
-| `OLLAMA_MODEL` | LLM für Textverarbeitung | `llama3.2` |
-| `OLLAMA_VISION_MODEL` | Vision-Modell für Foto-Upload | `llava` |
+| `OLLAMA_MODEL` | LLM für Textverarbeitung | `qwen2.5:7b` |
+| `OLLAMA_NUM_CTX` | Kontextfenster. Zu klein = Ollama schneidet den Prompt still ab | `8192` |
+| `MAX_INPUT_CHARS` | Maximale Zeichen Rezepttext an das Modell | `12000` |
+| `OLLAMA_VISION_MODEL` | Vision-Modell für Foto-Upload | `qwen2.5vl:7b` |
 | `OLLAMA_HOST` | Ollama API URL | `http://localhost:11434` |
-| `WHISPER_MODEL_SIZE` | Whisper-Modellgröße (`tiny` / `base` / `small` / `medium`) | `base` |
-| `WHISPER_LANGUAGE` | Sprache für Whisper-Transkription | `de` |
+| `WHISPER_MODEL_SIZE` | Whisper-Modellgröße (`tiny` / `base` / `small` / `medium`) | `small` |
+| `WHISPER_LANGUAGE` | Sprache für Whisper. **Leer lassen = automatisch erkennen.** Ein festes `de` macht englische Videos zu Kauderwelsch | _(leer)_ |
 | `FLASK_SECRET_KEY` | Geheimer Schlüssel für Flask | `change-me` |
 
 > Beim ersten Start lädt faster-whisper das Modell automatisch herunter (~150 MB für `base`).
@@ -130,7 +137,9 @@ FLASK_SECRET_KEY=ein-zufaelliger-string
 start.bat  →  startet Flask + öffnet http://localhost:5000 automatisch im Browser
 ```
 
-Die Batch-Datei aktiviert das virtuelle Environment (falls vorhanden), startet den Server im Hintergrund und öffnet den Browser nach 2 Sekunden.
+Die Batch-Datei prüft, ob auf Port 5000 schon eine alte Instanz läuft (und bietet an, sie zu
+beenden), startet Ollama falls nötig, nutzt das venv falls vorhanden und wartet, bis die App
+tatsächlich antwortet, bevor sie den Browser öffnet.
 
 ### Manuell
 
@@ -159,16 +168,24 @@ URL-Typ erkennen  →  YouTube / TikTok / Instagram / Website
 Inhalt extrahieren:
   YouTube    →  Transkript via youtube-transcript-api  →  Fallback: Whisper
   TikTok/IG  →  Untertitel via yt-dlp                 →  Fallback: Audio + Whisper
-  Website    →  Text via trafilatura, Bild via og:image
+  Website    →  1. schema.org/Recipe JSON-LD (exakte Daten, keine KI nötig)
+                2. Fallback: Text via trafilatura + Bild via og:image
      ↓
-Ollama verarbeitet Text  →  strukturiertes Rezept-JSON
+Bei strukturierten Daten:
+  Zutaten, Schritte, Dauer, Titel werden 1:1 übernommen
+  Ollama macht nur noch Einordnung (Ernährung, Tags, Schwierigkeit) + Kurzfassung
+Sonst:
+  Ollama extrahiert alles aus dem Text  →  JSON-Schema-gebundene Antwort
      ↓
-Ernährungsart wird anhand der Zutaten automatisch verifiziert
+Ernährungsart wird anhand der Zutaten gegengeprüft (kann die KI nur strenger machen)
+Titel wird bereinigt (Seitenname, "Rezept"-Suffix, Emoji)
+     ↓
+Titelbild: Kandidaten werden der Reihe nach geladen, erstes echtes Bild gewinnt
      ↓
 Vorschau (alle Felder editierbar, Custom Tags möglich)
      ↓
 Notion-Eintrag erstellen:
-  - Cover-Bild (Thumbnail oder DuckDuckGo-Fallback)
+  - Cover-Bild wird zu Notion hochgeladen (läuft nicht ab), Notfall: externer Link
   - Properties: Name, Ernährung, Quelle, Tags, Dauer, Schwierigkeit
   - Toggle-H1-Blocks: Zutaten / Zubereitung kurz / Zubereitung ausführlich
   - Embed-Block mit Original-URL
@@ -206,20 +223,87 @@ Die Checkbox **„⚡ YOLO-Modus"** ist in allen drei Modi verfügbar (URL, Foto
 
 ---
 
+## Cookies für Instagram und TikTok
+
+Posts, die einen angemeldeten Account brauchen, gehen nur mit Cookies. Export:
+
+```
+cookies_export.bat
+```
+
+Das Skript liest die Cookies per yt-dlp aus dem gewählten Browser und schreibt
+`%USERPROFILE%\cookies.txt`. Danach in `notDB.env` eintragen:
+
+```env
+YTDLP_COOKIES_FILE=C:\Users\<DeinName>\cookies.txt
+```
+
+**Der Browser muss dabei vollständig geschlossen sein** — Chromium-Browser sperren ihre
+Cookie-Datenbank, solange sie laufen (auch im Tray).
+
+**Chrome/Edge ab Version 127** verschlüsseln Cookies zusätzlich mit App-Bound Encryption,
+an die yt-dlp nicht herankommt. Dann entweder **Firefox** verwenden oder die Datei mit der
+Erweiterung *Get cookies.txt LOCALLY* exportieren und nach `%USERPROFILE%\cookies.txt` legen.
+
+Die Datei enthält deine angemeldete Sitzung — nicht weitergeben. `cookies.txt` steht in `.gitignore`.
+
+Die App prüft die Datei bei jedem Abruf und meldet im Terminal **und** in der Fehlermeldung,
+wenn sie fehlt, keine passenden Domains enthält oder abgelaufen ist — statt wie früher nur
+„Kein verwertbarer Text gefunden". Gelesen werden dabei ausschließlich Domain und
+Ablaufdatum, niemals Cookie-Werte.
+
+---
+
+## Titelbild in der Vorschau
+
+Das Titelbild ist in der Vorschau frei wählbar:
+
+- **Vorschläge anklicken** – alle Bildkandidaten der Seite, die sich tatsächlich laden ließen
+- **Eigene Bild-URL** einfügen (wird vor der Übernahme geprüft)
+- **Andere Bilder suchen** – sucht Fotos zum Rezeptnamen über Openverse und Wikimedia Commons
+- **Eigenes Foto** vom Rechner hochladen
+- **Ohne Bild** speichern
+
+Das gewählte Bild wird beim Speichern **zu Notion hochgeladen**, nicht verlinkt. Damit bleiben
+Cover dauerhaft sichtbar – externe Links von Instagram- und TikTok-CDNs laufen nach Stunden
+bis Tagen ab und hinterlassen sonst einen leeren Header.
+
+---
+
+## Tests
+
+```bash
+venv\Scripts\python -m pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest -q
+```
+
+Die Tests decken die Stellen ab, die zuvor still falsches Verhalten hatten: Ernährungs-Erkennung,
+Titel-Bereinigung, Tag-Mapping, JSON-LD-Parsing, Bildprüfung und die Notion-Select-Schreibweise.
+Sie brauchen weder Netz noch Ollama noch Notion.
+
+---
+
 ## Projektstruktur
 
 ```
 Rezeptotron/
 ├── app.py                  # Flask-App, Routen, Store-Management
-├── start.bat               # Startet App + öffnet Browser (Windows)
+├── start.bat               # Startet App + Ollama, öffnet Browser (Windows)
+├── cookies_export.bat      # Cookies für Instagram/TikTok exportieren
 ├── notDB.env               # Konfiguration (nicht ins Git!)
 ├── notDB.env.example       # Vorlage mit allen Variablen (ohne Werte)
 ├── requirements.txt        # Python-Abhängigkeiten
 ├── README.md               # Diese Datei
 ├── modules/
-│   ├── extractor.py        # URL-Erkennung, Content-Extraktion, Whisper, Vision, Bildersuche
-│   ├── ai_processor.py     # Ollama-Prompt, JSON-Parsing, Ernährungs-Verifikation
-│   └── notion_writer.py    # Notion API Integration (Properties + Toggle-Blocks)
+│   ├── extractor.py        # URL-Erkennung, Content-Extraktion, Whisper, Vision
+│   ├── recipe_schema.py    # schema.org/Recipe aus JSON-LD und Microdata lesen
+│   ├── recipe_tags.py      # Kanonische Tag-Liste + Synonym-Mapping (eine Quelle)
+│   ├── images.py           # Bild prüfen, laden, YouTube-Fallbackkette, Bildersuche
+│   ├── cookies.py          # Prüft die yt-dlp-Cookie-Datei (nur Domains, nie Werte)
+│   ├── ai_processor.py     # Ollama (JSON-Schema, num_ctx), Ernährungs-/Titel-Prüfung
+│   └── notion_writer.py    # Notion API (Properties, Toggle-Blocks, Cover-Upload)
+├── tests/
+│   └── test_rezeptotron.py # Regressionstests (ohne Netz, Ollama oder Notion)
 ├── templates/
 │   ├── index.html          # Startseite (URL / Foto / Massenverarbeitung)
 │   ├── preview.html        # Editierbare Vorschau mit Custom Tags

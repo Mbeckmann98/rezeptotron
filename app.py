@@ -1,5 +1,6 @@
 import json
 import os
+import secrets
 import tempfile
 import time
 import uuid
@@ -12,12 +13,11 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "notDB.env"))
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-me")
 
-VALID_TAGS = [
-    "LowCarb", "Amerikanisch", "Chinesisch", "Italienisch", "Deutsch",
-    "Kartoffeln", "Nudeln", "High Protein", "Dessert", "Snacks",
-    "Low Fat", "Indisch", "Grillen", "Orientalisch", "Basics",
-    "Dips", "Salat", "Backen", "Französisch",
-]
+from modules.recipe_tags import VALID_TAGS  # Notion-Tag-Liste, eine Quelle
+
+# Without this, any web page you happen to open could POST to
+# localhost:5000/shutdown and kill the app. Regenerated on every start.
+SHUTDOWN_TOKEN = secrets.token_urlsafe(16)
 
 ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "heic"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
@@ -36,22 +36,58 @@ def _store_put(token: str, data: dict) -> None:
         _recipe_store.pop(k, None)
 
 
-def _store_pop(token: str) -> dict | None:
-    entry = _recipe_store.pop(token, None)
-    if entry is None:
-        return None
-    if time.time() - entry["ts"] > STORE_TTL_SECONDS:
+def _store_get(token: str) -> dict | None:
+    """Read without consuming, so reloading the preview page keeps working."""
+    entry = _recipe_store.get(token)
+    if entry is None or time.time() - entry["ts"] > STORE_TTL_SECONDS:
         return None
     return entry["data"]
+
+
+def _store_pop(token: str) -> dict | None:
+    data = _store_get(token)
+    _recipe_store.pop(token, None)
+    return data
 
 
 def _allowed_image(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_IMAGE_EXTENSIONS
 
 
+# Cover images the user picked or uploaded in the preview. Keyed the same way
+# as the recipe store; the form only carries the short "cover:<token>" ref.
+# {token: {"data": {...image...}, "ts": float}}
+_cover_store: dict[str, dict] = {}
+COVER_REF_PREFIX = "cover:"
+
+
+def _cover_put(image: dict) -> str:
+    token = str(uuid.uuid4())
+    _cover_store[token] = {"data": image, "ts": time.time()}
+    cutoff = time.time() - STORE_TTL_SECONDS
+    for k in [k for k, v in _cover_store.items() if v["ts"] < cutoff]:
+        _cover_store.pop(k, None)
+    return COVER_REF_PREFIX + token
+
+
+def _resolve_cover(ref: str):
+    """Turn a form value into something the Notion writer understands.
+
+    Plain URLs are passed through and fetched at save time; "cover:<token>"
+    resolves to image bytes already held in memory.
+    """
+    ref = (ref or "").strip()
+    if not ref.startswith(COVER_REF_PREFIX):
+        return ref
+    entry = _cover_store.get(ref[len(COVER_REF_PREFIX):])
+    if entry is None or time.time() - entry["ts"] > STORE_TTL_SECONDS:
+        return ""
+    return entry["data"]
+
+
 @app.route("/")
 def index():
-    return render_template("index.html")
+    return render_template("index.html", shutdown_token=SHUTDOWN_TOKEN)
 
 
 @app.route("/extract-stream")
@@ -65,7 +101,8 @@ def extract_stream():
             return
 
         try:
-            from modules.extractor import detect_url_type, extract_content, search_fallback_image
+            from modules.extractor import detect_url_type, extract_content
+            from modules.images import usable_image_urls, search_food_image
             from modules.ai_processor import extract_recipe
 
             url_type = detect_url_type(url)
@@ -93,10 +130,13 @@ def extract_stream():
 
             if len(text_preview.strip()) < 150:
                 if url_type in ("tiktok", "instagram"):
+                    from modules.cookies import cookie_hint_for
+
                     msg = (
                         "Kein verwertbarer Text gefunden. Mögliche Ursachen: "
                         "Der Post ist privat oder auf deinen Account beschränkt, "
                         "das Video hat keine Untertitel, oder die Transkription hat nichts erkannt."
+                        + cookie_hint_for(url_type)
                     )
                 elif url_type == "youtube":
                     msg = (
@@ -118,15 +158,21 @@ def extract_stream():
             # DEBUG
             print(f"[DEBUG] Recipe von Ollama: {json.dumps(recipe, ensure_ascii=False, indent=2)}")
 
-            thumbnail_url = content.get("thumbnail_url", "")
-            if not thumbnail_url:
-                yield "data: STATUS:Kein Bild gefunden – suche passendes Foto…\n\n"
-                thumbnail_url = search_fallback_image(recipe.get("titel", url))
+            # Walk the candidates until they actually return image bytes, so a
+            # 404 maxresdefault or a logo-only og:image does not become the cover.
+            yield "data: STATUS:Titelbild wird geprüft…\n\n"
+            usable = usable_image_urls(content.get("image_candidates") or [], limit=4)
+            if not usable:
+                yield "data: STATUS:Kein brauchbares Bild gefunden – suche passendes Foto…\n\n"
+                usable = usable_image_urls(search_food_image(recipe.get("titel", "")), limit=4)
+            thumbnail_url = usable[0] if usable else ""
+            print(f"[DEBUG] Titelbild: {thumbnail_url or '(keins)'} ({len(usable)} Kandidaten)")
 
             token = str(uuid.uuid4())
             _store_put(token, {
                 "recipe": recipe,
                 "thumbnail_url": thumbnail_url,
+                "image_candidates": usable,
                 "source_url": url,
             })
             if yolo:
@@ -157,7 +203,8 @@ def upload_image():
         return {"error": f"Datei zu groß (max. {MAX_UPLOAD_BYTES // 1024 // 1024} MB)"}, 400
 
     try:
-        from modules.extractor import extract_from_image, search_fallback_image
+        from modules.extractor import extract_from_image
+        from modules.images import usable_image_urls, search_food_image
         from modules.ai_processor import extract_recipe
 
         suffix = "." + file.filename.rsplit(".", 1)[1].lower()
@@ -173,12 +220,14 @@ def upload_image():
                 os.unlink(tmp_path)
 
         recipe = extract_recipe(content, "")
-        thumbnail_url = search_fallback_image(recipe.get("titel", "Rezept"))
+        usable = usable_image_urls(search_food_image(recipe.get("titel", "")), limit=4)
+        thumbnail_url = usable[0] if usable else ""
 
         token = str(uuid.uuid4())
         _store_put(token, {
             "recipe": recipe,
             "thumbnail_url": thumbnail_url,
+            "image_candidates": usable,
             "source_url": "",
         })
         return {"token": token}
@@ -187,10 +236,62 @@ def upload_image():
         return {"error": str(e)}, 500
 
 
+@app.route("/check-image")
+def check_image():
+    """Verify a hand-typed cover URL actually resolves to an image."""
+    url = request.args.get("url", "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return {"ok": False, "error": "Bitte eine vollständige http(s)-Adresse angeben."}, 400
+
+    from modules.images import fetch_image
+
+    image = fetch_image(url)
+    if image is None:
+        return {"ok": False, "error": "Unter dieser Adresse liegt kein ladbares Bild."}, 400
+    return {"ok": True, "url": url, "size_kb": len(image["data"]) // 1024}
+
+
+@app.route("/search-images")
+def search_images():
+    """Alternative cover photos for a dish name, on demand from the preview."""
+    query = request.args.get("q", "").strip()
+    if not query:
+        return {"images": []}
+
+    from modules.images import search_food_image, usable_image_urls
+
+    return {"images": usable_image_urls(search_food_image(query), limit=6, max_attempts=12)}
+
+
+@app.route("/cover-upload", methods=["POST"])
+def cover_upload():
+    """Accept an own cover photo and keep the bytes until the recipe is saved."""
+    file = request.files.get("cover")
+    if not file or not file.filename or not _allowed_image(file.filename):
+        return {"error": "Ungültige Datei. Erlaubt: jpg, png, webp, heic"}, 400
+
+    data = file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return {"error": f"Datei zu groß (max. {MAX_UPLOAD_BYTES // 1024 // 1024} MB)"}, 400
+
+    from modules.images import looks_like_image
+
+    content_type = (file.mimetype or "").split(";")[0].strip().lower()
+    if not content_type.startswith("image/") or not looks_like_image(data):
+        return {"error": "Die Datei ist kein gültiges Bild."}, 400
+
+    ref = _cover_put({
+        "data": data,
+        "content_type": content_type,
+        "filename": os.path.basename(file.filename)[:60],
+    })
+    return {"ref": ref, "size_kb": len(data) // 1024}
+
+
 @app.route("/preview")
 def preview():
     token = request.args.get("token", "")
-    data = _store_pop(token)
+    data = _store_get(token)
     if not data:
         return redirect(url_for("index"))
     return render_template("preview.html", valid_tags=VALID_TAGS, **data)
@@ -211,7 +312,7 @@ def save_yolo():
         from modules.notion_writer import create_recipe_page
         notion_url = create_recipe_page(
             data["recipe"],
-            data["thumbnail_url"],
+            data.get("thumbnail_url", ""),
             data["source_url"],
         )
     except Exception as e:
@@ -245,11 +346,14 @@ def save():
             "zubereitung_kurz": _split_lines(request.form.get("zubereitung_kurz", "")),
             "zubereitung_ausfuehrlich": _split_paragraphs(request.form.get("zubereitung_ausfuehrlich", "")),
         }
-        thumbnail_url = request.form.get("thumbnail_url", "")
+        cover = _resolve_cover(request.form.get("thumbnail_url", ""))
         source_url = request.form.get("source_url", "")
 
+        if not recipe["titel"].strip() or not recipe["zutaten"]:
+            raise ValueError("Das Rezept braucht mindestens einen Titel und eine Zutat.")
+
         from modules.notion_writer import create_recipe_page
-        notion_url = create_recipe_page(recipe, thumbnail_url, source_url)
+        notion_url = create_recipe_page(recipe, cover, source_url)
     except Exception as e:
         if is_json:
             return {"error": f"Fehler beim Speichern in Notion: {e}"}, 500
@@ -272,8 +376,12 @@ def _split_paragraphs(text: str) -> list[str]:
 
 @app.route("/shutdown", methods=["POST"])
 def shutdown():
+    if not secrets.compare_digest(request.form.get("token", ""), SHUTDOWN_TOKEN):
+        return {"error": "Ungültiges Shutdown-Token."}, 403
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return {"error": "Shutdown nur lokal erlaubt."}, 403
     os._exit(0)
 
 
 if __name__ == "__main__":
-    app.run(debug=True, port=5000)
+    app.run(debug=False, port=5000)

@@ -13,15 +13,49 @@
       <a href="/" class="back-link">← Neue URL</a>
     </header>
 
-    {% if thumbnail_url %}
-    <div class="thumbnail-preview">
-      <img src="{{ thumbnail_url }}" alt="Vorschaubild" onerror="this.parentElement.style.display='none'">
-    </div>
-    {% endif %}
-
     <form method="POST" action="/save">
-      <input type="hidden" name="thumbnail_url" value="{{ thumbnail_url }}">
+      <input type="hidden" name="thumbnail_url" id="thumbnail-url" value="{{ thumbnail_url }}">
       <input type="hidden" name="source_url" value="{{ source_url }}">
+
+      <section class="form-section" id="cover-section">
+        <h2>Titelbild</h2>
+
+        <div class="thumbnail-preview {% if not thumbnail_url %}hidden{% endif %}" id="cover-preview">
+          <img src="{{ thumbnail_url }}" alt="Titelbild" id="cover-img">
+        </div>
+        <p class="cover-empty {% if thumbnail_url %}hidden{% endif %}" id="cover-empty">
+          Kein Titelbild – die Notion-Seite bekommt dann kein Cover.
+        </p>
+
+        {% if image_candidates and image_candidates|length > 1 %}
+        <div class="cover-thumbs" id="cover-thumbs">
+          {% for candidate in image_candidates %}
+          <button type="button"
+                  class="cover-thumb {% if candidate == thumbnail_url %}active{% endif %}"
+                  data-url="{{ candidate }}" title="Als Titelbild verwenden">
+            <img src="{{ candidate }}" alt="" loading="lazy">
+          </button>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="cover-thumbs hidden" id="cover-thumbs"></div>
+        {% endif %}
+
+        <div class="cover-url-row">
+          <input type="url" id="cover-url-input" placeholder="Eigene Bild-URL einfügen…">
+          <button type="button" class="btn-secondary" id="cover-url-btn">Übernehmen</button>
+        </div>
+
+        <div class="cover-actions">
+          <button type="button" class="btn-secondary" id="cover-search-btn"
+                  data-title="{{ recipe.titel }}">Andere Bilder suchen</button>
+          <button type="button" class="btn-secondary" id="cover-upload-btn">Eigenes Foto…</button>
+          <button type="button" class="btn-secondary" id="cover-clear-btn">Ohne Bild</button>
+          <input type="file" id="cover-file" accept=".jpg,.jpeg,.png,.webp,.heic" class="hidden">
+        </div>
+
+        <p class="cover-msg hidden" id="cover-msg"></p>
+      </section>
 
       <section class="form-section">
         <h2>Grunddaten</h2>
@@ -35,7 +69,7 @@
           <div class="field">
             <label for="ernaehrung">Ernährung</label>
             <select name="ernaehrung" id="ernaehrung">
-              {% for option in ["Fleisch", "vegetarisch", "Vegan"] %}
+              {% for option in ["Fleisch", "Vegetarisch", "Vegan"] %}
               <option value="{{ option }}" {% if recipe.ernaehrung == option %}selected{% endif %}>{{ option }}</option>
               {% endfor %}
             </select>

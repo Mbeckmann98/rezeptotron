@@ -792,3 +792,112 @@ button[type="submit"]:active, .btn-primary:active {
   .actions a, .actions button { text-align: center; width: 100%; }
   .loading-box { padding: 2rem 1.5rem; min-width: 0; width: 90%; }
 }
+
+/* ── Cover picker (preview) ──────────────────────────────────────────────── */
+
+#cover-section .thumbnail-preview {
+  margin-bottom: 1rem;
+}
+
+.cover-empty {
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  padding: 1.25rem;
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 1rem;
+}
+
+.cover-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.cover-thumb {
+  width: 104px;
+  height: 68px;
+  padding: 0;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface2);
+  cursor: pointer;
+  transition: border-color 0.15s, transform 0.15s;
+}
+
+.cover-thumb:hover {
+  border-color: var(--border-light);
+  transform: translateY(-2px);
+}
+
+.cover-thumb.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.cover-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.cover-url-row {
+  display: flex;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+.cover-url-row input {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.95rem;
+  padding: 0.65rem 0.85rem;
+}
+
+.cover-url-row input::placeholder { color: var(--text-dim); }
+
+.cover-url-row input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+
+.cover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.cover-actions .btn-secondary,
+.cover-url-row .btn-secondary {
+  padding: 0.6rem 1rem;
+  font-size: 0.9rem;
+  white-space: nowrap;
+}
+
+.cover-actions .btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cover-msg {
+  margin-top: 0.85rem;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.cover-msg.is-error { color: var(--error-text); }
+
+@media (max-width: 560px) {
+  .cover-url-row { flex-direction: column; }
+  .cover-thumb { width: 88px; height: 58px; }
+}
