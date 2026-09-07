@@ -13,6 +13,17 @@
       <a href="/" class="back-link">← Neue URL</a>
     </header>
 
+    {% if recipe.warnungen %}
+    <section class="form-section warnings" id="import-warnings">
+      <h2>Bitte prüfen</h2>
+      <ul>
+        {% for warnung in recipe.warnungen %}
+        <li>{{ warnung }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
     <form method="POST" action="/save">
       <input type="hidden" name="thumbnail_url" id="thumbnail-url" value="{{ thumbnail_url }}">
       <input type="hidden" name="source_url" value="{{ source_url }}">
@@ -69,10 +80,14 @@
           <div class="field">
             <label for="ernaehrung">Ernährung</label>
             <select name="ernaehrung" id="ernaehrung">
-              {% for option in ["Fleisch", "Vegetarisch", "Vegan"] %}
+              <option value="" {% if not recipe.ernaehrung %}selected{% endif %}>– offen, bitte prüfen –</option>
+              {% for option in diet_values %}
               <option value="{{ option }}" {% if recipe.ernaehrung == option %}selected{% endif %}>{{ option }}</option>
               {% endfor %}
             </select>
+            {% if recipe.ernaehrung_grund %}
+            <p class="field-hint">{{ recipe.ernaehrung_grund }}</p>
+            {% endif %}
           </div>
 
           <div class="field">
@@ -85,30 +100,77 @@
           </div>
 
           <div class="field">
-            <label for="dauer">Dauer (Minuten)</label>
+            <label for="dauer">Dauer gesamt (Minuten)</label>
             <input type="number" name="dauer" id="dauer" value="{{ recipe.dauer }}" min="0">
+            <p class="field-hint">Ruhe-, Geh- und Gefrierzeiten zählen mit.</p>
+          </div>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label for="kueche">Küche</label>
+            <select name="kueche" id="kueche">
+              {% for option in kueche_options %}
+              <option value="{{ option }}" {% if recipe.kueche == option %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="gerichtstyp">Gerichtstyp</label>
+            <select name="gerichtstyp" id="gerichtstyp">
+              {% for option in gerichtstyp_options %}
+              <option value="{{ option }}" {% if recipe.gerichtstyp == option %}selected{% endif %}>{{ option }}</option>
+              {% endfor %}
+            </select>
           </div>
         </div>
 
         <div class="field">
-          <label>Tags</label>
+          <label>Ernährungsziel <span class="label-note">(darf leer bleiben)</span></label>
           <div class="tags-grid">
-            {% for tag in valid_tags %}
+            {% for option in ziel_options %}
             <label class="tag-label">
-              <input type="checkbox" name="tags" value="{{ tag }}"
-                {% if tag in recipe.tags %}checked{% endif %}>
-              {{ tag }}
+              <input type="checkbox" name="ernaehrungsziel" value="{{ option }}"
+                {% if option in recipe.ernaehrungsziel %}checked{% endif %}>
+              {{ option }}
             </label>
             {% endfor %}
           </div>
-          <div class="custom-tags-wrap">
-            <input
-              type="text"
-              name="custom_tags"
-              id="custom-tags"
-              placeholder="Eigene Tags, kommagetrennt: Pasta, Schnell, Party…"
-            >
+        </div>
+
+        <div class="field">
+          <label>Hauptzutat <span class="label-note">(1–3)</span></label>
+          <div class="tags-grid">
+            {% for option in hauptzutat_options %}
+            <label class="tag-label">
+              <input type="checkbox" name="hauptzutat" value="{{ option }}"
+                {% if option in recipe.hauptzutat %}checked{% endif %}>
+              {{ option }}
+            </label>
+            {% endfor %}
           </div>
+        </div>
+
+        <div class="field">
+          <label>Zubereitungsart <span class="label-note">(alle verwendeten Methoden)</span></label>
+          <div class="tags-grid">
+            {% for option in zubereitungsart_options %}
+            <label class="tag-label">
+              <input type="checkbox" name="zubereitungsart" value="{{ option }}"
+                {% if option in recipe.zubereitungsart %}checked{% endif %}>
+              {{ option }}
+            </label>
+            {% endfor %}
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="quellenhinweis">Quellenhinweis</label>
+          <input type="text" name="quellenhinweis" id="quellenhinweis"
+                 value="{{ recipe.quellenhinweis }}"
+                 placeholder="Freitext statt Link, z. B. „Bild im Anhang“ oder „Eigene Idee“">
+          <p class="field-hint">In „Quellen“ landen nur echte Links – alles andere gehört hierher.</p>
         </div>
       </section>
 

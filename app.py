@@ -13,7 +13,8 @@ load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "notDB.env"))
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-me")
 
-from modules.recipe_tags import VALID_TAGS  # Notion-Tag-Liste, eine Quelle
+from modules import taxonomy  # Auswahllisten der Notion-Properties, eine Quelle
+from modules.diet import DIET_VALUES
 
 # Without this, any web page you happen to open could POST to
 # localhost:5000/shutdown and kill the app. Regenerated on every start.
@@ -87,6 +88,25 @@ def _resolve_cover(ref: str):
     return entry["data"]
 
 
+def _existing_by_url(url: str):
+    """The already-imported entry for this link, or None.
+
+    Runs before extraction so a duplicate reel does not cost a five-minute
+    Whisper transcription first. A failing Notion query must not stop an
+    import, so it degrades to "unknown" and the check at save time gets a
+    second chance.
+    """
+    try:
+        from modules import duplicates
+
+        if not duplicates.enabled():
+            return None
+        return duplicates.find_by_url(url)
+    except Exception as e:
+        print(f"[WARN] Dublettenpruefung nicht moeglich: {e}")
+        return None
+
+
 @app.route("/")
 def index():
     return render_template("index.html", shutdown_token=SHUTDOWN_TOKEN)
@@ -115,6 +135,19 @@ def extract_stream():
                 "website": "Website",
             }
             label = type_labels.get(url_type, "Inhalt")
+
+            # Ask this before extracting: a duplicate reel would otherwise cost
+            # a full Whisper transcription before anyone notices.
+            yield "data: STATUS:Prüfe, ob die Quelle schon in Notion liegt…\n\n"
+            existing = _existing_by_url(url)
+            if existing:
+                yield (
+                    "data: ERROR:Diese Quelle ist bereits importiert: "
+                    f"{existing.get('titel') or 'ohne Titel'}. "
+                    f"{existing.get('page_url', '')}\n\n"
+                )
+                return
+
             yield f"data: STATUS:{label} wird analysiert…\n\n"
 
             if url_type in ("tiktok", "instagram", "youtube"):
@@ -309,12 +342,40 @@ def preview():
     data = _store_get(token)
     if not data:
         return redirect(url_for("index"))
-    return render_template("preview.html", valid_tags=VALID_TAGS, **data)
+    return render_template(
+        "preview.html",
+        diet_values=DIET_VALUES,
+        kueche_options=taxonomy.KUECHE,
+        gerichtstyp_options=taxonomy.GERICHTSTYP,
+        ziel_options=taxonomy.ERNAEHRUNGSZIEL,
+        hauptzutat_options=taxonomy.HAUPTZUTAT,
+        zubereitungsart_options=taxonomy.ZUBEREITUNGSART,
+        **data,
+    )
+
+
+def _save_to_notion(recipe: dict, cover, source_url: str) -> str:
+    from modules.notion_writer import create_recipe_page
+
+    return create_recipe_page(recipe, cover, source_url)
+
+
+def _duplicate_response(error, is_json: bool):
+    """A duplicate is a normal outcome, not a crash - say so plainly."""
+    message = (
+        f"Nicht importiert: {error}. "
+        "Wenn du das trotzdem willst, lege den Eintrag in Notion von Hand an."
+    )
+    if is_json:
+        return {"error": message, "duplicate": True, "existing_url": error.page_url}, 409
+    return render_template("index.html", error=message)
 
 
 @app.route("/save-yolo", methods=["POST"])
 def save_yolo():
     """YOLO-Modus: Rezept direkt aus dem Store speichern ohne Vorschau."""
+    from modules.duplicates import DuplicateRecipeError
+
     token = request.form.get("token", "")
     data = _store_pop(token)
     is_json = request.headers.get("Accept") == "application/json"
@@ -324,12 +385,13 @@ def save_yolo():
         return render_template("index.html", error="YOLO-Token abgelaufen oder ungültig. Bitte nochmal extrahieren.")
 
     try:
-        from modules.notion_writer import create_recipe_page
-        notion_url = create_recipe_page(
+        notion_url = _save_to_notion(
             data["recipe"],
             data.get("thumbnail_url", ""),
             data["source_url"],
         )
+    except DuplicateRecipeError as e:
+        return _duplicate_response(e, is_json)
     except Exception as e:
         if is_json:
             return {"error": f"Fehler beim Speichern in Notion: {e}"}, 500
@@ -342,21 +404,26 @@ def save_yolo():
 
 @app.route("/save", methods=["POST"])
 def save():
+    from modules.duplicates import DuplicateRecipeError
+
     is_json = request.headers.get("Accept") == "application/json"
     try:
-        selected_tags = request.form.getlist("tags")
-        custom_tags = [t.strip() for t in request.form.get("custom_tags", "").split(",") if t.strip()]
-        all_tags = list(dict.fromkeys(selected_tags + custom_tags))
-
         dauer_raw = request.form.get("dauer", "").strip()
         dauer = int(dauer_raw) if dauer_raw.isdigit() else 0
 
         recipe = {
             "titel": request.form.get("titel", ""),
-            "ernaehrung": request.form.get("ernaehrung", "Fleisch"),
-            "tags": all_tags,
+            # An empty selection is meaningful: the ingredient list did not
+            # allow a decision and the field stays open for review.
+            "ernaehrung": request.form.get("ernaehrung", "").strip(),
+            "kueche": request.form.get("kueche", "").strip(),
+            "gerichtstyp": request.form.get("gerichtstyp", "").strip(),
+            "ernaehrungsziel": request.form.getlist("ernaehrungsziel"),
+            "hauptzutat": request.form.getlist("hauptzutat"),
+            "zubereitungsart": request.form.getlist("zubereitungsart"),
             "dauer": dauer,
             "schwierigkeit": request.form.get("schwierigkeit", "Mittel"),
+            "quellenhinweis": request.form.get("quellenhinweis", "").strip(),
             "zutaten": _split_lines(request.form.get("zutaten", "")),
             "zubereitung_kurz": _split_lines(request.form.get("zubereitung_kurz", "")),
             "zubereitung_ausfuehrlich": _split_paragraphs(request.form.get("zubereitung_ausfuehrlich", "")),
@@ -367,8 +434,9 @@ def save():
         if not recipe["titel"].strip() or not recipe["zutaten"]:
             raise ValueError("Das Rezept braucht mindestens einen Titel und eine Zutat.")
 
-        from modules.notion_writer import create_recipe_page
-        notion_url = create_recipe_page(recipe, cover, source_url)
+        notion_url = _save_to_notion(recipe, cover, source_url)
+    except DuplicateRecipeError as e:
+        return _duplicate_response(e, is_json)
     except Exception as e:
         if is_json:
             return {"error": f"Fehler beim Speichern in Notion: {e}"}, 500

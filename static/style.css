@@ -469,27 +469,42 @@ button[type="submit"]:active, .btn-primary:active {
   box-shadow: 0 0 0 1px var(--accent-glow);
 }
 
-.custom-tags-wrap input {
-  width: 100%;
-  padding: 0.6rem 0.85rem;
-  background: var(--surface2);
-  border: 1px dashed var(--border);
-  border-radius: var(--radius);
-  color: var(--text);
-  font-size: 0.875rem;
-  font-family: inherit;
-  outline: none;
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-
-.custom-tags-wrap input:focus {
-  border-color: var(--accent);
-  border-style: solid;
-  box-shadow: 0 0 0 3px var(--accent-glow);
-}
-
-.custom-tags-wrap input::placeholder {
+/* Hints under a field: why a value looks the way it does */
+.field-hint {
+  margin: 0.35rem 0 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
   color: var(--text-dim);
+}
+
+.label-note {
+  font-weight: 400;
+  color: var(--text-dim);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Findings of the plausibility checks - shown, never applied silently */
+.warnings {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.warnings h2 {
+  color: var(--accent);
+}
+
+.warnings ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.4rem;
+}
+
+.warnings li {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--text);
 }
 
 /* ── Actions ─────────────────────────────────────────────────────────────── */

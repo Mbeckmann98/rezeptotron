@@ -60,17 +60,23 @@ ollama pull moondream      # ~1.7 GB
 | Spaltenname | Typ | Erlaubte Werte |
 |---|---|---|
 | Rezept | Titel | – |
-| Ernährung | Select | `Fleisch`, `Vegetarisch`, `Vegan` |
-| Quellen | URL | – |
-| Tags | Multi-Select | beliebig (vordefinierte Liste + Custom Tags möglich) |
-| Dauer in min. | Zahl | – |
+| Ernährung | Select | `Fleisch`, `Fisch`, `Vegetarisch`, `Vegan` – bleibt leer, wenn die Zutatenliste keine Entscheidung erlaubt |
+| Küche | Select | `Deutsch`, `Italienisch`, `Französisch`, `Amerikanisch`, `Türkisch`, `Griechisch`, `Orientalisch`, `Indisch`, `Ostasiatisch`, `Iberisch`, `Lateinamerikanisch`, `Afrikanisch`, `Sonstige` |
+| Gerichtstyp | Select | `Hauptgericht`, `Beilage`, `Snack`, `Dessert`, `Backware`, `Soße/Dip`, `Salat`, `Suppe`, `Frühstück`, `Grundrezept` |
+| Ernährungsziel | Multi-Select | `High Protein`, `Low Carb`, `Low Fat` – darf leer bleiben |
+| Hauptzutat | Multi-Select | `Kartoffeln`, `Nudeln`, `Reis`, `Hülsenfrüchte`, `Tofu/Soja`, `Pilze`, `Kürbis`, `Gemüse`, `Käse`, `Brot/Teig` (1–3) |
+| Zubereitungsart | Multi-Select | `Ofen`, `Pfanne`, `Topf`, `Airfryer`, `Grill`, `Kalt` (1–3) |
+| Quellen | URL | nur echte Links |
+| Quellenhinweis | Text | Freitext statt Link („Bild im Anhang", „Eigene Idee") |
+| Dauer gesamt (min) | Zahl | inkl. Ruhe-, Geh- und Gefrierzeiten |
 | Schwierigkeit | Select | `Easy`, `Mittel`, `Fuck` |
+| Schon mal getestet? | Status | Import setzt immer `Nicht probiert` |
+| Bereinigung | Select | `Löschen`, `Merge nötig`, `Geprüft OK` – der Import setzt nur `Merge nötig` |
 
-> **Wichtig:** Die Spaltennamen müssen exakt so geschrieben sein (inkl. Groß-/Kleinschreibung und Punkt).
+> **Wichtig:** Die Spaltennamen müssen exakt so geschrieben sein (inkl. Groß-/Kleinschreibung und Klammern).
 
-**Vordefinierte Tags** (in der Vorschau als Checkboxen, beliebig erweiterbar via „Custom Tags"):
-
-`LowCarb` · `High Protein` · `Low Fat` · `Dessert` · `Snacks` · `Backen` · `Salat` · `Grillen` · `Basics` · `Dips` · `Nudeln` · `Kartoffeln` · `Amerikanisch` · `Chinesisch` · `Deutsch` · `Französisch` · `Indisch` · `Italienisch` · `Orientalisch`
+**Was der Import bewusst nicht schreibt:** `Tags` (durch die fünf Properties oben ersetzt),
+`Bewertung` und `Gekocht am` – eine Bewertung ohne „Probiert" wäre ein Widerspruch.
 
 ---
 
@@ -171,22 +177,32 @@ Inhalt extrahieren:
   Website    →  1. schema.org/Recipe JSON-LD (exakte Daten, keine KI nötig)
                 2. Fallback: Text via trafilatura + Bild via og:image
      ↓
+Vorab: Quell-URL gegen die vorhandenen Einträge prüfen
+  Schon importiert?  →  Abbruch, bevor Whisper 5 Minuten transkribiert
+     ↓
 Bei strukturierten Daten:
   Zutaten, Schritte, Dauer, Titel werden 1:1 übernommen
-  Ollama macht nur noch Einordnung (Ernährung, Tags, Schwierigkeit) + Kurzfassung
+  Ollama macht nur noch Einordnung (Küche, Gerichtstyp, …) + Kurzfassung
 Sonst:
   Ollama extrahiert alles aus dem Text  →  JSON-Schema-gebundene Antwort
      ↓
-Ernährungsart wird anhand der Zutaten gegengeprüft (kann die KI nur strenger machen)
-Titel wird bereinigt (Seitenname, "Rezept"-Suffix, Emoji)
+Nachkontrolle ohne KI (modules/diet.py, sanity.py, taxonomy.py):
+  - Zutaten, die nur im Zubereitungstext stehen, werden ergänzt und markiert
+  - Ernährung wird allein aus der Zutatenliste bestimmt, nie aus dem Namen;
+    ist sie nicht eindeutig, bleibt das Feld leer
+  - Dauer: unplausible Werte werden aus den Zeitangaben im Text neu gerechnet
+  - "Low Carb" fliegt raus, wenn Kartoffeln, Nudeln, Reis oder Mehl drin sind
+  - Zubereitungsart kommt aus den Schritten (Ofen UND Pfanne = beide)
+  - Titel wird bereinigt (Seitenname, "Rezept"-Suffix, Emoji)
      ↓
 Titelbild: Kandidaten werden der Reihe nach geladen, erstes echtes Bild gewinnt
      ↓
-Vorschau (alle Felder editierbar, Custom Tags möglich)
+Vorschau (alle Felder editierbar, Korrekturen werden oben als Hinweis gezeigt)
      ↓
 Notion-Eintrag erstellen:
+  - Gleiche Quell-URL   →  Import wird abgelehnt
+  - Ähnlicher Name      →  Import läuft, Bereinigung = "Merge nötig"
   - Cover-Bild wird zu Notion hochgeladen (läuft nicht ab), Notfall: externer Link
-  - Properties: Name, Ernährung, Quelle, Tags, Dauer, Schwierigkeit
   - Toggle-H1-Blocks: Zutaten / Zubereitung kurz / Zubereitung ausführlich
   - Embed-Block mit Original-URL
 ```
@@ -277,7 +293,7 @@ venv\Scripts\python -m pip install -r requirements-dev.txt
 venv\Scripts\python -m pytest -q
 ```
 
-Die Tests decken die Stellen ab, die zuvor still falsches Verhalten hatten: Ernährungs-Erkennung,
+Die Tests decken die Stellen ab, die zuvor still falsches Verhalten hatten: Ernährungs-Erkennung, Dublettenprüfung, Dauer-Plausibilität,
 Titel-Bereinigung, Tag-Mapping, JSON-LD-Parsing, Bildprüfung und die Notion-Select-Schreibweise.
 Sie brauchen weder Netz noch Ollama noch Notion.
 
@@ -300,13 +316,17 @@ Rezeptotron/
 │   ├── recipe_tags.py      # Kanonische Tag-Liste + Synonym-Mapping (eine Quelle)
 │   ├── images.py           # Bild prüfen, laden, YouTube-Fallbackkette, Bildersuche
 │   ├── cookies.py          # Prüft die yt-dlp-Cookie-Datei (nur Domains, nie Werte)
-│   ├── ai_processor.py     # Ollama (JSON-Schema, num_ctx), Ernährungs-/Titel-Prüfung
+│   ├── ai_processor.py     # Ollama (JSON-Schema, num_ctx) + Nachkontrolle
+│   ├── diet.py             # Ernährung aus der Zutatenliste, Zeile für Zeile
+│   ├── taxonomy.py         # Küche/Gerichtstyp/Ziel/Hauptzutat/Zubereitungsart
+│   ├── sanity.py           # Dauer-Plausibilität, fehlende Zutaten
+│   ├── duplicates.py       # Quell-URL- und Namensabgleich gegen Notion
 │   └── notion_writer.py    # Notion API (Properties, Toggle-Blocks, Cover-Upload)
 ├── tests/
 │   └── test_rezeptotron.py # Regressionstests (ohne Netz, Ollama oder Notion)
 ├── templates/
 │   ├── index.html          # Startseite (URL / Foto / Massenverarbeitung)
-│   ├── preview.html        # Editierbare Vorschau mit Custom Tags
+│   ├── preview.html        # Editierbare Vorschau mit Prüf-Hinweisen
 │   └── success.html        # Erfolgsseite mit Notion-Link
 └── static/
     ├── style.css           # Warmes Dark-Theme
@@ -320,7 +340,7 @@ Rezeptotron/
 Jede gespeicherte Seite enthält:
 
 - **Cover-Bild** – Thumbnail aus der Quelle oder DuckDuckGo-Fallback
-- **Properties** – Name, Ernährung, Quelle, Tags, Dauer, Schwierigkeit
+- **Properties** – Name, Ernährung, Küche, Gerichtstyp, Ernährungsziel, Hauptzutat, Zubereitungsart, Quelle, Dauer, Schwierigkeit
 - **▶ Zutaten** – Toggle Heading 1, Bullet-Liste mit gelbem Hintergrund
 - **▶ Zubereitung (kurz)** – Toggle Heading 1, Bullet-Liste mit gelbem Hintergrund
 - **▶ Zubereitung (ausführlich)** – Toggle Heading 1, Paragraphen mit gelbem Hintergrund

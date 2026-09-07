@@ -2,14 +2,44 @@ import os
 
 from notion_client import Client
 
+from modules import taxonomy
 from modules.images import fetch_image, is_ephemeral
 
 MAX_BLOCK_TEXT = 1900
 MAX_BLOCKS_PER_CALL = 100
+MAX_TEXT_PROPERTY = 1800
+PAGE_SIZE = 100
 
 # Must match the select options of the Notion database exactly
-DIET_OPTIONS = {"fleisch": "Fleisch", "vegetarisch": "Vegetarisch", "vegan": "Vegan"}
+DIET_OPTIONS = {
+    "fleisch": "Fleisch",
+    "fisch": "Fisch",
+    "vegetarisch": "Vegetarisch",
+    "vegan": "Vegan",
+}
 DIFFICULTY_OPTIONS = {"easy": "Easy", "mittel": "Mittel", "fuck": "Fuck"}
+
+# Property names as they exist in the database. "Tags" is deliberately absent:
+# it was the sammelbecken that Küche, Gerichtstyp, Ernährungsziel, Hauptzutat
+# and Zubereitungsart replaced, and it is no longer written.
+PROP_TITLE = "Rezept"
+PROP_DIET = "Ernährung"
+PROP_KUECHE = "Küche"
+PROP_GERICHTSTYP = "Gerichtstyp"
+PROP_ZIEL = "Ernährungsziel"
+PROP_HAUPTZUTAT = "Hauptzutat"
+PROP_ZUBEREITUNGSART = "Zubereitungsart"
+PROP_DURATION = "Dauer gesamt (min)"
+PROP_DIFFICULTY = "Schwierigkeit"
+PROP_SOURCE = "Quellen"
+PROP_SOURCE_NOTE = "Quellenhinweis"
+PROP_TESTED = "Schon mal getestet?"
+PROP_CLEANUP = "Bereinigung"
+
+# A freshly imported recipe has not been cooked yet, so it cannot carry a
+# rating. "Bewertung" is never written by the import.
+TESTED_DEFAULT = "Nicht probiert"
+CLEANUP_MERGE = "Merge nötig"
 
 _parent_cache: dict[str, dict] = {}
 
@@ -19,6 +49,13 @@ def _client() -> Client:
     if not api_key:
         raise RuntimeError("NOTION_API_KEY fehlt in notDB.env.")
     return Client(auth=api_key)
+
+
+def _database_id() -> str:
+    database_id = os.getenv("NOTION_DATABASE_ID", "").strip()
+    if not database_id:
+        raise RuntimeError("NOTION_DATABASE_ID fehlt in notDB.env.")
+    return database_id
 
 
 # -- Parent resolution -------------------------------------------------------
@@ -46,6 +83,53 @@ def _page_parent(client: Client, database_id: str) -> dict:
     return parent
 
 
+def _data_source_id(client: Client, database_id: str) -> str:
+    parent = _page_parent(client, database_id)
+    return parent.get("data_source_id", "")
+
+
+# -- Reading what is already there -------------------------------------------
+
+def _plain_text(rich) -> str:
+    if not isinstance(rich, list):
+        return ""
+    return "".join(part.get("plain_text", "") for part in rich).strip()
+
+
+def iter_existing_recipes():
+    """Yield {titel, url, page_url} for every recipe already in the database.
+
+    Used by the duplicate check, so it only reads the two properties that
+    identify a recipe.
+    """
+    client = _client()
+    database_id = _database_id()
+    source_id = _data_source_id(client, database_id)
+    if not source_id:
+        raise RuntimeError("Datenquelle der Datenbank nicht ermittelbar.")
+
+    cursor = None
+    while True:
+        payload = {"data_source_id": source_id, "page_size": PAGE_SIZE}
+        if cursor:
+            payload["start_cursor"] = cursor
+        response = client.data_sources.query(**payload)
+
+        for page in response.get("results", []):
+            properties = page.get("properties", {})
+            yield {
+                "titel": _plain_text(properties.get(PROP_TITLE, {}).get("title")),
+                "url": (properties.get(PROP_SOURCE, {}) or {}).get("url") or "",
+                "page_url": page.get("url", ""),
+            }
+
+        if not response.get("has_more"):
+            return
+        cursor = response.get("next_cursor")
+        if not cursor:
+            return
+
+
 # -- Properties --------------------------------------------------------------
 
 def _select(value: str, options: dict[str, str], default: str) -> dict:
@@ -57,27 +141,80 @@ def _select(value: str, options: dict[str, str], default: str) -> dict:
     return {"name": options.get(str(value).strip().lower(), default)}
 
 
+def _multi(names: list[str]) -> dict:
+    return {"multi_select": [{"name": name} for name in names if name]}
+
+
+def _rich_text(text: str) -> dict:
+    text = (text or "").strip()
+    if not text:
+        return {"rich_text": []}
+    return {"rich_text": [{"type": "text", "text": {"content": text[:MAX_TEXT_PROPERTY]}}]}
+
+
+def _is_url(value: str) -> bool:
+    """Only real links belong in the URL property.
+
+    Free text like "Bild im Anhang" or "Eigene Idee" used to land here and
+    turned the column into a mix of links and notes.
+    """
+    return str(value or "").strip().lower().startswith(("http://", "https://"))
+
+
+def split_source(source: str) -> tuple[str, str]:
+    """Return (url, hinweis) - free text never goes into the URL property."""
+    text = (source or "").strip()
+    if not text:
+        return "", ""
+    if _is_url(text):
+        return text, ""
+    return "", text
+
+
 def _build_properties(recipe: dict, source_url: str) -> dict:
-    return {
-        "Rezept": {
+    url, hinweis_from_source = split_source(source_url)
+    hinweis = " ".join(
+        part for part in (hinweis_from_source, (recipe.get("quellenhinweis") or "").strip())
+        if part
+    ).strip()
+
+    properties: dict = {
+        PROP_TITLE: {
             "title": [{"text": {"content": (recipe.get("titel") or "Unbenanntes Rezept")[:200]}}]
         },
-        "Ernährung": {
-            "select": _select(recipe.get("ernaehrung", ""), DIET_OPTIONS, "Fleisch")
-        },
-        "Quellen": {
-            "url": source_url or None
-        },
-        "Tags": {
-            "multi_select": [{"name": tag} for tag in recipe.get("tags", []) if tag]
-        },
-        "Dauer in min.": {
-            "number": recipe.get("dauer") or None
-        },
-        "Schwierigkeit": {
+        PROP_SOURCE: {"url": url or None},
+        PROP_SOURCE_NOTE: _rich_text(hinweis),
+        PROP_DURATION: {"number": recipe.get("dauer") or None},
+        PROP_DIFFICULTY: {
             "select": _select(recipe.get("schwierigkeit", ""), DIFFICULTY_OPTIONS, "Mittel")
         },
+        # An import has never been cooked, so it starts out untested and
+        # without a rating - a rating without "Probiert" is a contradiction.
+        PROP_TESTED: {"status": {"name": TESTED_DEFAULT}},
+        PROP_ZIEL: _multi(taxonomy.clean_ziele(recipe.get("ernaehrungsziel"))),
+        PROP_HAUPTZUTAT: _multi(taxonomy.clean_hauptzutaten(recipe.get("hauptzutat"))),
+        PROP_ZUBEREITUNGSART: _multi(taxonomy.clean_zubereitungsarten(recipe.get("zubereitungsart"))),
     }
+
+    # An unclear diet stays empty rather than being guessed - that guess was
+    # the most frequent error of the old import.
+    diet = str(recipe.get("ernaehrung") or "").strip()
+    if diet:
+        properties[PROP_DIET] = {"select": _select(diet, DIET_OPTIONS, "Fleisch")}
+
+    kueche = taxonomy.canonical_kueche(recipe.get("kueche"))
+    if kueche:
+        properties[PROP_KUECHE] = {"select": {"name": kueche}}
+
+    gerichtstyp = taxonomy.canonical_gerichtstyp(recipe.get("gerichtstyp"))
+    if gerichtstyp:
+        properties[PROP_GERICHTSTYP] = {"select": {"name": gerichtstyp}}
+
+    cleanup = (recipe.get("bereinigung") or "").strip()
+    if cleanup:
+        properties[PROP_CLEANUP] = {"select": {"name": cleanup}}
+
+    return properties
 
 
 # -- Blocks ------------------------------------------------------------------
@@ -130,7 +267,7 @@ def _build_top_level_blocks(source_url: str) -> list[dict]:
         _toggle_heading1_block("Zubereitung (kurz)"),
         _toggle_heading1_block("Zubereitung (ausführlich)"),
     ]
-    if source_url:
+    if _is_url(source_url):
         blocks.append(_embed_block(source_url))
     return blocks
 
@@ -230,11 +367,27 @@ def set_cover(client: Client, page_id: str, cover) -> str:
 
 # -- Page creation -----------------------------------------------------------
 
-def create_recipe_page(recipe: dict, cover, source_url: str) -> str:
-    """Create one recipe page. `cover` is a URL or loaded image bytes."""
-    database_id = os.getenv("NOTION_DATABASE_ID", "").strip()
-    if not database_id:
-        raise RuntimeError("NOTION_DATABASE_ID fehlt in notDB.env.")
+def create_recipe_page(recipe: dict, cover, source_url: str, skip_duplicate_check: bool = False) -> str:
+    """Create one recipe page. `cover` is a URL or loaded image bytes.
+
+    Raises DuplicateRecipeError when the source link is already in the
+    database. A merely similar name does not block the import; the page is
+    created with Bereinigung = "Merge nötig" instead.
+    """
+    from modules import duplicates
+
+    database_id = _database_id()
+    recipe = dict(recipe)
+
+    if not skip_duplicate_check:
+        verdict = duplicates.check(source_url, recipe.get("titel", ""))
+        if verdict["status"] == "doppelt":
+            raise duplicates.DuplicateRecipeError(
+                verdict["hinweis"], existing=verdict["treffer"]
+            )
+        if verdict["status"] == "aehnlich" and not recipe.get("bereinigung"):
+            recipe["bereinigung"] = CLEANUP_MERGE
+            print(f"[INFO] {verdict['hinweis']} - Bereinigung auf '{CLEANUP_MERGE}' gesetzt.")
 
     client = _client()
     properties = _build_properties(recipe, source_url)
@@ -274,4 +427,9 @@ def create_recipe_page(recipe: dict, cover, source_url: str) -> str:
     status = set_cover(client, page_id, cover)
     print(f"[INFO] Cover: {status}")
 
-    return page.get("url", f"https://notion.so/{page_id.replace('-', '')}")
+    page_url = page.get("url", f"https://notion.so/{page_id.replace('-', '')}")
+    # A bulk run checks the next item against this list, so the page just
+    # created has to be in it - otherwise the same reel imports twice.
+    duplicates.remember(recipe.get("titel", ""), source_url, page_url)
+
+    return page_url

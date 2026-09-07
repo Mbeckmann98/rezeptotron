@@ -4,7 +4,8 @@ import re
 
 import requests
 
-from modules.recipe_tags import VALID_TAGS, canonical_tag
+from modules import sanity, taxonomy
+from modules.diet import classify_diet
 
 OLLAMA_HOST_DEFAULT = "http://localhost:11434"
 OLLAMA_MODEL_DEFAULT = "qwen2.5:7b"
@@ -18,7 +19,6 @@ MAX_INPUT_CHARS_DEFAULT = 12_000
 # German averages roughly 3 characters per token
 _CHARS_PER_TOKEN = 3
 
-DIET_VALUES = ("Fleisch", "Vegetarisch", "Vegan")
 DIFFICULTY_VALUES = ("Easy", "Mittel", "Fuck")
 
 SYSTEM_PROMPT = (
@@ -27,35 +27,88 @@ SYSTEM_PROMPT = (
 )
 
 # -- JSON schemas handed to Ollama so the answer cannot drift off-format ------
+#
+# "ernaehrung" is deliberately NOT among the fields. The model read the recipe
+# name and called "Vegan McChicken" meat and "Backhähnchen" from oyster
+# mushrooms meat as well. That decision now comes from modules.diet, which
+# reads nothing but the ingredient list.
+
+_CLASSIFICATION_PROPERTIES = {
+    "kueche": {"type": "string", "enum": taxonomy.KUECHE},
+    "gerichtstyp": {"type": "string", "enum": taxonomy.GERICHTSTYP},
+    "ernaehrungsziel": {
+        "type": "array",
+        "items": {"type": "string", "enum": taxonomy.ERNAEHRUNGSZIEL},
+    },
+    "hauptzutat": {
+        "type": "array",
+        "items": {"type": "string", "enum": taxonomy.HAUPTZUTAT},
+    },
+    "zubereitungsart": {
+        "type": "array",
+        "items": {"type": "string", "enum": taxonomy.ZUBEREITUNGSART},
+    },
+    "schwierigkeit": {"type": "string", "enum": list(DIFFICULTY_VALUES)},
+}
+
+_CLASSIFICATION_REQUIRED = [
+    "kueche", "gerichtstyp", "ernaehrungsziel", "hauptzutat",
+    "zubereitungsart", "schwierigkeit",
+]
 
 _FULL_SCHEMA = {
     "type": "object",
     "properties": {
         "titel": {"type": "string"},
-        "ernaehrung": {"type": "string", "enum": list(DIET_VALUES)},
-        "tags": {"type": "array", "items": {"type": "string", "enum": VALID_TAGS}},
         "dauer": {"type": "integer"},
-        "schwierigkeit": {"type": "string", "enum": list(DIFFICULTY_VALUES)},
         "zutaten": {"type": "array", "items": {"type": "string"}},
         "zubereitung_kurz": {"type": "array", "items": {"type": "string"}},
         "zubereitung_ausfuehrlich": {"type": "array", "items": {"type": "string"}},
+        **_CLASSIFICATION_PROPERTIES,
     },
     "required": [
-        "titel", "ernaehrung", "tags", "dauer", "schwierigkeit",
-        "zutaten", "zubereitung_kurz", "zubereitung_ausfuehrlich",
+        "titel", "dauer", "zutaten", "zubereitung_kurz", "zubereitung_ausfuehrlich",
+        *_CLASSIFICATION_REQUIRED,
     ],
 }
 
 _CLASSIFY_SCHEMA = {
     "type": "object",
     "properties": {
-        "ernaehrung": {"type": "string", "enum": list(DIET_VALUES)},
-        "tags": {"type": "array", "items": {"type": "string", "enum": VALID_TAGS}},
-        "schwierigkeit": {"type": "string", "enum": list(DIFFICULTY_VALUES)},
         "zubereitung_kurz": {"type": "array", "items": {"type": "string"}},
+        **_CLASSIFICATION_PROPERTIES,
     },
-    "required": ["ernaehrung", "tags", "schwierigkeit", "zubereitung_kurz"],
+    "required": ["zubereitung_kurz", *_CLASSIFICATION_REQUIRED],
 }
+
+# The classification rules are identical in both prompts, so they live once.
+CLASSIFICATION_RULES = """\
+"kueche": genau ein Wert aus dieser Liste:
+{kueche}
+  Nimm "Sonstige", wenn sich keine eindeutige Landeskueche zuordnen laesst.
+  Rate nicht. Es gibt kein "Chinesisch" mehr - das ist "Ostasiatisch".
+
+"gerichtstyp": genau ein Wert aus dieser Liste:
+{gerichtstyp}
+  "Grundrezept" fuer Basiszubereitungen, die man weiterverwendet
+  (Pesto, Gnocchi-Teig, veganes Hack, Roestoel).
+
+"ernaehrungsziel": eine Liste, darf leer bleiben. Erlaubt:
+{ziel}
+  Setze einen Wert nur, wenn die Zutaten es rechtfertigen. Ein Rezept auf
+  Kartoffel-, Nudel- oder Mehlbasis ist NIE "Low Carb", egal was in der Quelle
+  steht. Im Zweifel leere Liste.
+
+"hauptzutat": ein bis drei Werte aus dieser Liste:
+{hauptzutat}
+  Nur die praegenden Zutaten, nicht jede Zutat der Liste.
+
+"zubereitungsart": ein bis drei Werte aus dieser Liste:
+{zubereitungsart}
+  Alle tatsaechlich verwendeten Methoden. Nennt das Rezept Ofen UND Pfanne,
+  kommen beide rein. "Kalt" nur fuer Rezepte ganz ohne Hitze.
+
+"schwierigkeit": "Easy", "Mittel" oder "Fuck"."""
 
 FULL_PROMPT_TEMPLATE = """\
 Erstelle aus dem Text unten ein Rezept als JSON-Objekt.
@@ -68,23 +121,15 @@ Felder:
 
 "titel": Name des Gerichts. Nur das Gericht, ohne Webseiten-Namen, ohne das Wort "Rezept".
 
-"ernaehrung": genau einer dieser Werte
-  - "Fleisch"      wenn Fleisch, Gefluegel, Fisch oder Meeresfruechte vorkommen
-  - "Vegetarisch"  wenn kein Fleisch/Fisch, aber Milch, Kaese, Butter, Ei oder Honig
-  - "Vegan"        wenn ausschliesslich pflanzliche Zutaten
-
-"tags": nur Werte aus dieser Liste:
-{valid_tags}
-  Waehle nur Tags, die eindeutig zutreffen - im Regelfall ein bis drei.
-  Lieber keinen Tag als einen unpassenden. Kein Tag ist auch eine gueltige Antwort.
-
-"dauer": Gesamtzeit in Minuten als ganze Zahl.
-
-"schwierigkeit": "Easy", "Mittel" oder "Fuck".
+"dauer": Gesamtzeit in Minuten als ganze Zahl. Ruhe-, Geh- und Gefrierzeiten zaehlen mit.
+  Bei Zeitspannen ("8-14 Stunden gehen lassen") nimm die UNTERE Grenze.
+  Zaehle keine Zeit doppelt.
 
 "zutaten": eine Zeile je Zutat, jeweils Menge + Einheit + Zutat, z.B. "400 g Rinderhack".
   Nur metrische Einheiten: g, kg, ml, l, EL, TL, Stueck, Prise, Bund, Scheibe.
   Rechne cups/oz/lbs/tbsp/tsp in metrische Einheiten um.
+  WICHTIG: Jede Zutat, die im Zubereitungstext vorkommt, muss auch hier stehen.
+  Gehe die Schritte am Ende noch einmal durch und ergaenze Vergessenes.
 
 "zubereitung_kurz": 4 bis 6 knappe Stichpunkte, je eine konkrete Kochhandlung mit Zeit- oder
   Mengenangabe. Keine Nummerierung.
@@ -93,6 +138,8 @@ Felder:
   "zubereitung_kurz". Jeder String ist ein ausformulierter Absatz aus mindestens drei Saetzen
   mit Temperatur, Zeit und Konsistenz. Keine Stichpunkte.
 
+{classification_rules}
+
 Text:
 {text}"""
 
@@ -100,21 +147,11 @@ CLASSIFY_PROMPT_TEMPLATE = """\
 Unten steht ein bereits vollstaendig extrahiertes Rezept. Die Daten sind korrekt.
 Deine Aufgabe ist nur die Einordnung und eine Kurzfassung der Zubereitung.
 
-"ernaehrung": genau einer dieser Werte
-  - "Fleisch"      wenn Fleisch, Gefluegel, Fisch oder Meeresfruechte in den Zutaten stehen
-  - "Vegetarisch"  wenn kein Fleisch/Fisch, aber Milch, Kaese, Butter, Ei oder Honig
-  - "Vegan"        wenn ausschliesslich pflanzliche Zutaten
-
-"tags": nur Werte aus dieser Liste:
-{valid_tags}
-  Waehle nur Tags, die eindeutig zutreffen - im Regelfall ein bis drei.
-  Lieber keinen Tag als einen unpassenden. Kein Tag ist auch eine gueltige Antwort.
-
-"schwierigkeit": "Easy", "Mittel" oder "Fuck" - gemessen an Technik und Anzahl der Schritte.
-
 "zubereitung_kurz": fasse die Zubereitungsschritte unten in hoechstens {max_kurz} knappen
   Stichpunkten zusammen. Jeder Stichpunkt eine konkrete Kochhandlung mit Zeit- oder
   Mengenangabe. Erfinde keine Schritte dazu. Keine Nummerierung.
+
+{classification_rules}
 
 Titel: {titel}
 
@@ -125,6 +162,16 @@ Zubereitung:
 {schritte}"""
 
 
+def _classification_rules() -> str:
+    return CLASSIFICATION_RULES.format(
+        kueche=", ".join(taxonomy.KUECHE),
+        gerichtstyp=", ".join(taxonomy.GERICHTSTYP),
+        ziel=", ".join(taxonomy.ERNAEHRUNGSZIEL),
+        hauptzutat=", ".join(taxonomy.HAUPTZUTAT),
+        zubereitungsart=", ".join(taxonomy.ZUBEREITUNGSART),
+    )
+
+
 # -- Public API --------------------------------------------------------------
 
 def extract_recipe(content: dict, source_url: str) -> dict:
@@ -132,6 +179,8 @@ def extract_recipe(content: dict, source_url: str) -> dict:
 
     When the page carried schema.org/Recipe data, the hard facts are taken from
     there verbatim and the model is only asked to classify and summarize.
+    Everything the model proposes is then checked against the recipe itself in
+    `_finalize` - the model's own judgement never has the last word.
     """
     structured = content.get("structured")
     if structured and structured.get("zutaten") and structured.get("schritte"):
@@ -142,8 +191,75 @@ def extract_recipe(content: dict, source_url: str) -> dict:
     else:
         recipe = _from_freeform(content.get("text", ""))
 
+    return _finalize(recipe, content.get("text", ""))
+
+
+def _finalize(recipe: dict, raw_text: str = "") -> dict:
+    """Apply every rule that must not depend on the model.
+
+    Collects human-readable findings in "warnungen" so the preview can show
+    what was corrected instead of changing things behind the user's back.
+    """
+    warnungen: list[str] = list(recipe.get("warnungen") or [])
+
     recipe["titel"] = clean_title(recipe.get("titel", "")) or "Unbenanntes Rezept"
-    recipe["ernaehrung"] = verify_diet(recipe.get("zutaten", []), recipe.get("ernaehrung", ""))
+
+    schritte = recipe.get("zubereitung_ausfuehrlich") or recipe.get("zubereitung_kurz") or []
+
+    # 1. Ingredients named in the steps but missing from the list
+    zutaten, ergaenzt = sanity.merge_missing_ingredients(recipe.get("zutaten", []), schritte)
+    recipe["zutaten"] = zutaten
+    if ergaenzt:
+        warnungen.append(
+            "Aus dem Zubereitungstext ergaenzt (Menge pruefen): " + ", ".join(ergaenzt)
+        )
+
+    # 2. Diet strictly from the finished ingredient list, never from the name
+    verdict = classify_diet(recipe["zutaten"])
+    recipe["ernaehrung"] = verdict.label
+    recipe["ernaehrung_grund"] = verdict.grund
+    if verdict.unklar:
+        warnungen.append(f"Ernaehrung offen gelassen: {verdict.grund}")
+
+    # 3. Duration: rest and rise times count, absurd totals do not
+    dauer, dauer_warnung = sanity.plausible_duration(
+        recipe.get("dauer"), " ".join(schritte) + " " + (raw_text or "")
+    )
+    recipe["dauer"] = dauer
+    if dauer_warnung:
+        warnungen.append(dauer_warnung)
+
+    # 4. The five classification properties
+    # Küche has an explicit bucket for "not assignable", so it always gets one.
+    recipe["kueche"] = taxonomy.canonical_kueche(recipe.get("kueche")) or taxonomy.KUECHE_FALLBACK
+
+    # Gerichtstyp has none. Leaving it empty is what feeds the "Ungeprüft" view
+    # in Notion, so an unusable answer stays empty instead of becoming a guessed
+    # "Hauptgericht".
+    gerichtstyp = taxonomy.canonical_gerichtstyp(recipe.get("gerichtstyp"))
+    recipe["gerichtstyp"] = gerichtstyp or ""
+    if not gerichtstyp:
+        warnungen.append("Gerichtstyp offen gelassen - der Eintrag taucht im View \"Ungeprüft\" auf.")
+
+    ziele = taxonomy.clean_ziele(recipe.get("ernaehrungsziel"))
+    gepruefte_ziele = taxonomy.enforce_ernaehrungsziel(ziele, recipe["zutaten"])
+    if "Low Carb" in ziele and "Low Carb" not in gepruefte_ziele:
+        warnungen.append(
+            "\"Low Carb\" entfernt - das Rezept baut auf Kartoffeln, Nudeln, Reis oder Mehl auf."
+        )
+    recipe["ernaehrungsziel"] = gepruefte_ziele
+
+    hauptzutat = taxonomy.clean_hauptzutaten(recipe.get("hauptzutat"))
+    recipe["hauptzutat"] = hauptzutat or taxonomy.derive_hauptzutaten(recipe["zutaten"])
+
+    # The steps are the only reliable witness for how it was cooked
+    recipe["zubereitungsart"] = (
+        taxonomy.derive_zubereitungsarten(schritte, recipe["zutaten"])
+        or taxonomy.clean_zubereitungsarten(recipe.get("zubereitungsart"))
+    )
+
+    recipe.setdefault("quellenhinweis", "")
+    recipe["warnungen"] = warnungen
     return recipe
 
 
@@ -157,7 +273,7 @@ def _from_structured(structured: dict) -> dict:
     max_kurz = min(6, max(3, len(schritte)))
 
     prompt = CLASSIFY_PROMPT_TEMPLATE.format(
-        valid_tags=", ".join(VALID_TAGS),
+        classification_rules=_classification_rules(),
         max_kurz=max_kurz,
         titel=structured.get("titel", ""),
         zutaten="\n".join(f"- {z}" for z in zutaten),
@@ -169,7 +285,7 @@ def _from_structured(structured: dict) -> dict:
     try:
         data = _ask_ollama_json(prompt, _CLASSIFY_SCHEMA) or {}
     except RuntimeError as e:
-        print(f"[WARN] Einordnung ohne KI ({e}) - Tags und Kurzfassung werden abgeleitet.")
+        print(f"[WARN] Einordnung ohne KI ({e}) - Einordnung und Kurzfassung werden abgeleitet.")
         data = {}
 
     # Small models routinely overshoot the bullet limit, so cap it here too
@@ -177,19 +293,39 @@ def _from_structured(structured: dict) -> dict:
     if len(kurz) < 2:
         kurz = _condense_steps(schritte)
 
-    # Without a model answer, seed with "Vegan" so the ingredient scan in
-    # verify_diet decides on its own evidence instead of defaulting to meat.
-    diet_seed = "Fleisch" if data else "Vegan"
-
-    return {
+    recipe = {
         "titel": structured.get("titel", ""),
-        "ernaehrung": _one_of(data.get("ernaehrung"), DIET_VALUES, diet_seed),
-        "tags": _clean_tags(data.get("tags"), structured.get("stichworte")),
         "dauer": structured.get("dauer") or _one_int(data.get("dauer"), 30),
-        "schwierigkeit": _one_of(data.get("schwierigkeit"), DIFFICULTY_VALUES, "Mittel"),
         "zutaten": zutaten,
         "zubereitung_kurz": kurz,
         "zubereitung_ausfuehrlich": schritte,
+    }
+    recipe.update(_classification_fields(data, structured.get("stichworte")))
+    return recipe
+
+
+def _classification_fields(data: dict, keywords=None) -> dict:
+    """The five classification properties plus difficulty, as the model gave them.
+
+    Page keywords only fill in what the model left empty; mixing both sources
+    was what produced five or six half-fitting tags per recipe before.
+    """
+    keywords = keywords if isinstance(keywords, list) else []
+
+    kueche = taxonomy.canonical_kueche(data.get("kueche"))
+    gerichtstyp = taxonomy.canonical_gerichtstyp(data.get("gerichtstyp"))
+    if not kueche:
+        kueche = next((k for k in map(taxonomy.canonical_kueche, keywords) if k), None)
+    if not gerichtstyp:
+        gerichtstyp = next((g for g in map(taxonomy.canonical_gerichtstyp, keywords) if g), None)
+
+    return {
+        "kueche": kueche or "",
+        "gerichtstyp": gerichtstyp or "",
+        "ernaehrungsziel": taxonomy.clean_ziele(data.get("ernaehrungsziel")),
+        "hauptzutat": taxonomy.clean_hauptzutaten(data.get("hauptzutat")),
+        "zubereitungsart": taxonomy.clean_zubereitungsarten(data.get("zubereitungsart")),
+        "schwierigkeit": _one_of(data.get("schwierigkeit"), DIFFICULTY_VALUES, "Mittel"),
     }
 
 
@@ -244,7 +380,7 @@ Nutze nur, was im Text steht."""
 def _from_freeform(text: str) -> dict:
     max_chars = _env_int("MAX_INPUT_CHARS", MAX_INPUT_CHARS_DEFAULT)
     prompt = FULL_PROMPT_TEMPLATE.format(
-        valid_tags=", ".join(VALID_TAGS),
+        classification_rules=_classification_rules(),
         text=text[:max_chars],
     )
 
@@ -287,16 +423,15 @@ def _freeform_attempt(prompt: str) -> dict | None:
     if not kurz:
         kurz = _condense_steps(ausfuehrlich)
 
-    return {
+    recipe = {
         "titel": str(data.get("titel") or ""),
-        "ernaehrung": _one_of(data.get("ernaehrung"), DIET_VALUES, "Fleisch"),
-        "tags": _clean_tags(data.get("tags"), None),
         "dauer": _one_int(data.get("dauer"), 30),
-        "schwierigkeit": _one_of(data.get("schwierigkeit"), DIFFICULTY_VALUES, "Mittel"),
         "zutaten": _string_list(data.get("zutaten")),
         "zubereitung_kurz": kurz,
         "zubereitung_ausfuehrlich": ausfuehrlich,
     }
+    recipe.update(_classification_fields(data))
+    return recipe
 
 
 def _is_complete(recipe: dict) -> bool:
@@ -449,32 +584,6 @@ def _string_list(value) -> list[str]:
     return out
 
 
-MAX_TAGS = 4
-
-
-def _map_tags(source) -> list[str]:
-    out: list[str] = []
-    if not isinstance(source, list):
-        return out
-    for raw in source:
-        tag = canonical_tag(raw) if isinstance(raw, str) else None
-        if tag and tag not in out:
-            out.append(tag)
-    return out
-
-
-def _clean_tags(model_tags, keywords) -> list[str]:
-    """Map tags onto the canonical Notion list.
-
-    Page keywords are only a fallback. Mixing both sources produced five or six
-    tags per recipe, several of them off-target.
-    """
-    tags = _map_tags(model_tags)
-    if not tags:
-        tags = _map_tags(keywords)
-    return tags[:MAX_TAGS]
-
-
 TITLE_JUNK_RE = re.compile(
     # " - das Originalrezept", " – Omas Rezept", " - Rezept von ..."
     r"\s*[|–—-]\s*(?:das|die|der|ein|eine|einfaches?|omas?|schnelles?)?\s*\w*rezepte?\b.*$"
@@ -503,75 +612,3 @@ def clean_title(title: str) -> str:
     if not stripped or stripped.lower() in _PLACEHOLDER_TITLES:
         return "" if text.lower() in _PLACEHOLDER_TITLES else text[:120]
     return stripped[:120]
-
-
-# -- Diet verification -------------------------------------------------------
-#
-# Matching is anchored on word boundaries. The old substring scan produced
-# "zwei" -> "ei ", "Zitronenrinde" -> "rind" and "Kokosmilch" -> "milch",
-# which mislabelled a large share of recipes.
-
-_SUBSTITUTE_RE = re.compile(
-    r"vegan\w*\s+\S+"
-    r"|pflanzlich\w*\s+\S+"
-    r"|\b(?:soja|hafer|mandel|reis|dinkel|cashew|kokos|erbsen|lupinen|nuss)"
-    r"(?:milch|sahne|joghurt|drink|creme|kaese|käse|butter|hack|granulat)\w*"
-    r"|\b(?:seiden|räucher|natur)?tofu\w*"
-    r"|\bseitan\w*|\btempeh\w*|\bhefeflocken\w*|\bfleischersatz\w*"
-    r"|\berdnussbutter\w*|\bkakaobutter\w*|\bsheabutter\w*|\bnussbutter\w*"
-    r"|\bkichererbsen\w*|\bkokosnuss\w*",
-    re.IGNORECASE,
-)
-
-_MEAT_PATTERNS = [
-    r"\bh(?:ae|ä)hnchen\w*", r"\bh(?:ue|ü)hnchen\w*", r"\bhuhn\b", r"\bpoulet\w*",
-    r"\brind(?!e\b|en\b|enst)\w*", r"\bschwein\w*", r"\bkalb\w*", r"\blamm\w*",
-    r"\bpute\b", r"\bputen\w*", r"\bente\b", r"\bgans\b", r"\bwild\b",
-    r"\bfleisch(?!ersatz|tomate|los)\w*", r"\bhack(?!alternativ)\w*", r"\bgulasch\w*",
-    r"\bsteak\w*", r"\bschnitzel\w*", r"\bfrikadelle\w*", r"\bgyros\w*",
-    r"\bspeck\w*", r"\bbacon\b", r"\bschinken\w*", r"\bsalami\w*", r"\bwurst\w*",
-    r"\bbratwurst\w*", r"\bchorizo\w*", r"\bprosciutto\w*", r"\bpancetta\w*",
-    r"\bguanciale\w*", r"\bschmalz\w*", r"\bgelatine\w*",
-    r"\bfisch\w*", r"\blachs\w*", r"\bthunfisch\w*", r"\bforelle\w*", r"\bkabeljau\w*",
-    r"\bgarnele\w*", r"\bshrimps?\b", r"\bscampi\b", r"\bmuschel\w*", r"\btintenfisch\w*",
-    r"\bcalamari\b", r"\bsardelle\w*", r"\banchovi\w*", r"\bkrabben\w*",
-    r"\bchicken\b", r"\bbeef\b", r"\bpork\b", r"\bturkey\b", r"\bsalmon\b", r"\bshrimp\b",
-]
-
-_ANIMAL_PATTERNS = [
-    r"\bei\b", r"\beier\b", r"\beigelb\w*", r"\beiwei(?:ss|ß)\w*", r"\beiklar\b",
-    r"\bmilch\b", r"\bvollmilch\w*", r"\bbuttermilch\w*", r"\bkondensmilch\w*",
-    r"\bfrischmilch\w*", r"\brohmilch\w*",
-    r"\bsahne\b", r"\bschlagsahne\w*", r"\bschmand\b", r"\bcr(?:e|è)me\s+fra(?:i|î)che\b",
-    r"\bquark\w*", r"\bjoghurt\b", r"\bnaturjoghurt\w*", r"\bskyr\b", r"\bmascarpone\b",
-    r"\bk(?:ae|ä)se\b", r"\bfrischk(?:ae|ä)se\w*", r"\bparmesan\w*", r"\bmozzarella\w*",
-    r"\bgouda\b", r"\bfeta\b", r"\bricotta\b", r"\bemmentaler\w*", r"\bcheddar\w*",
-    r"\bhalloumi\b", r"\bburrata\b", r"\bpecorino\b", r"\bziegenk(?:ae|ä)se\w*",
-    r"\bbergk(?:ae|ä)se\w*", r"\bbrie\b", r"\bcamembert\w*",
-    r"\bbutter\b", r"\bbutterschmalz\w*", r"\bghee\b",
-    r"\bhonig\w*", r"\bmayonnaise\b",
-]
-
-_MEAT_RE = re.compile("|".join(_MEAT_PATTERNS), re.IGNORECASE)
-_ANIMAL_RE = re.compile("|".join(_ANIMAL_PATTERNS), re.IGNORECASE)
-
-
-def verify_diet(zutaten: list[str], model_verdict: str) -> str:
-    """Cross-check the model's diet label against the ingredient list.
-
-    Keyword evidence can only make the label stricter. Without evidence the
-    model's own judgement wins, since it saw the whole text.
-    """
-    verdict = _one_of(model_verdict, DIET_VALUES, "Fleisch")
-    text = " ".join(zutaten)
-    if not text.strip():
-        return verdict
-
-    # Drop vegan substitutes first: "veganes Hack", "Hafermilch", "Räuchertofu"
-    scrubbed = _SUBSTITUTE_RE.sub(" ", text)
-
-    if _MEAT_RE.search(scrubbed):
-        return "Fleisch"
-    if _ANIMAL_RE.search(scrubbed):
-        return "Fleisch" if verdict == "Fleisch" else "Vegetarisch"
-    return verdict
